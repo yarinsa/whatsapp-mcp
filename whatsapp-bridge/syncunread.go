@@ -61,16 +61,17 @@ func (u *unreadSync) observe(evt any) {
 }
 
 // storeUnreadChats counts unread chats, like the phone's Chats badge does
-// (a chat with unread messages or marked unread counts once).
+// (a chat with unread messages or marked unread counts once). Status updates
+// are not chats there, so they stay out of the count.
 func (rs *ReadState) storeUnreadChats() int {
 	var n int
-	rs.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE unread_count > 0 OR marked_unread`).Scan(&n)
+	rs.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE (unread_count > 0 OR marked_unread) AND jid != 'status@broadcast'`).Scan(&n)
 	return n
 }
 
 func (rs *ReadState) storeUnreadMessages() int {
 	var n int
-	rs.db.QueryRow(`SELECT COALESCE(SUM(unread_count), 0) FROM chats`).Scan(&n)
+	rs.db.QueryRow(`SELECT COALESCE(SUM(unread_count), 0) FROM chats WHERE jid != 'status@broadcast'`).Scan(&n)
 	return n
 }
 

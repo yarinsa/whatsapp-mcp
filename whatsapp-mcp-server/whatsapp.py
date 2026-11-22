@@ -392,7 +392,7 @@ def list_chats(
             params.extend([f"%{normalize_name(query)}%", f"%{query}%"])
 
         if unread_only:
-            where_clauses.append("(chats.unread_count > 0 OR chats.marked_unread)")
+            where_clauses.append("(chats.unread_count > 0 OR chats.marked_unread) AND chats.jid != 'status@broadcast'")
             
         if where_clauses:
             query_parts.append("WHERE " + " AND ".join(where_clauses))
