@@ -21,6 +21,7 @@ func (rs *ReadState) LeaveGroup(ctx context.Context, chatJID string, deleteChat 
 		return "", fmt.Errorf("not a group JID: %s", chatJID)
 	}
 	what := "group"
+	gone := []string{chat.String()} // chats that stop receiving messages once we leave
 	info, infoErr := rs.client.GetGroupInfo(ctx, chat)
 	if infoErr == nil && info.IsDefaultSubGroup && !info.LinkedParentJID.IsEmpty() {
 		// A community's announcement group can't be left on its own: leave the community.
@@ -41,12 +42,17 @@ func (rs *ReadState) LeaveGroup(ctx context.Context, chatJID string, deleteChat 
 			}
 			if rs.client.LeaveGroup(ctx, sub.JID) == nil { // fails for groups you aren't in
 				left++
+				gone = append(gone, sub.JID.String())
 			}
 		}
 		what = fmt.Sprintf("community and %d of its groups", left)
 	}
 	if err := rs.client.LeaveGroup(ctx, chat); err != nil {
 		return "", fmt.Errorf("leave %s: %w", what, err)
+	}
+	gone = append(gone, chatJID)
+	for _, j := range gone {
+		rs.setRead(j) // a group you left can't be read on the phone: don't leave a stale unread badge here
 	}
 	if !deleteChat {
 		return "Left the " + what + " (the chat stays in your list)", nil
