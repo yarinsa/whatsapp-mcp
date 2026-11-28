@@ -30,6 +30,7 @@ from search import search_messages as whatsapp_search_messages
 
 import dataclasses
 import re
+import unicodedata
 import functools
 from datetime import datetime
 import os
@@ -407,6 +408,23 @@ def _is_group(jid: str) -> bool:
 _CHAT_ENTRY = re.compile(r"^\s*(?P<name>.*?)\s*\((?P<jid>[^()\s]+@[\w.]+|\d{6,})\)\s*(?:[-–—:·|]\s*(?P<summary>.*\S))?\s*$")
 _ENTRY_FORMAT = 'Use the format "Chat name (jid)", e.g. "Dana Levi (972501234567@s.whatsapp.net)"'
 
+# Bidi marks and zero-width characters that WhatsApp names often carry invisibly.
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"))
+_APOSTROPHES = str.maketrans({c: "'" for c in "\u2018\u2019\u201b\u02bc\u2032\u00b4`"})
+
+
+def _norm_name(name: Optional[str]) -> str:
+    """Canonical form of a display name for comparison: NFC, no invisible marks,
+    one kind of apostrophe, whitespace trimmed and collapsed, case-folded."""
+    n = unicodedata.normalize("NFC", name or "").translate(_INVISIBLE).translate(_APOSTROPHES)
+    return " ".join(n.split()).casefold()
+
+
+def _same_name(given: Optional[str], stored: Optional[str]) -> bool:
+    """True when the name in an approval entry matches the stored name, ignoring
+    differences a person can't see (trailing spaces, apostrophe style, case)."""
+    return _norm_name(given) == _norm_name(stored)
+
 
 def _resolve_chat(entry: str):
     """Turn a "Name (jid)" entry into a JID, checking the name against the stored chat.
@@ -423,7 +441,7 @@ def _resolve_chat(entry: str):
         return None, _NAMELESS
     chat = whatsapp_get_chat(lookup, include_last_message=False)
     actual = (chat.name if chat else None) or ""
-    if actual and name.casefold() != actual.casefold():
+    if actual and not _same_name(name, actual):
         return None, f"Name does not match this chat (stored name: {actual}). Nothing was done; retry with the stored name."
     return jid, None
 
@@ -635,7 +653,7 @@ def unfollow_channels(channels: List[str]) -> Dict[str, Any]:
             results.append({"channel": entry, "success": False, "message": 'Use "Channel name (jid@newsletter)" from list_channels'})
         elif jid not in known:
             results.append({"channel": entry, "success": False, "message": "You don't follow this channel"})
-        elif name.casefold() != known[jid].casefold():
+        elif not _same_name(name, known[jid]):
             results.append({"channel": entry, "success": False, "message": f"Name does not match (channel name: {known[jid]})"})
         else:
             ok, msg = whatsapp_unfollow_channel(jid)
@@ -735,7 +753,7 @@ def _resolve_list(entry: str):
     lists = {str(l.get("id")): l.get("name", "") for l in whatsapp_get_lists(False).get("lists") or []}
     if m[2] not in lists:
         return None, "No list with that id; check list_chat_lists"
-    if m[1].casefold() != lists[m[2]].casefold():
+    if not _same_name(m[1], lists[m[2]]):
         return None, f"Name does not match this list (its name: {lists[m[2]]}). Nothing was done."
     return m[2], None
 
