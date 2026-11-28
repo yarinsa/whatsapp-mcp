@@ -16,6 +16,7 @@ from whatsapp import (
     send_audio_message as whatsapp_audio_voice_message,
     download_media as whatsapp_download_media,
     mark_chat as whatsapp_mark_chat,
+    chat_setting as whatsapp_chat_setting,
     leave_group as whatsapp_leave_group,
     fetch_history as whatsapp_fetch_history,
     sync_unread as whatsapp_sync_unread,
@@ -592,6 +593,69 @@ def mark_chat_unread(chat: str) -> Dict[str, Any]:
     return {"success": success, "message": message}
 
 
+
+
+_MUTE_HOURS = {"8h": 8, "1w": 24 * 7, "always": 0}
+
+
+def _apply_setting(chats: List[str], action: str, mute_hours: float = 0) -> Dict[str, Any]:
+    results = []
+    for entry in dict.fromkeys(chats):  # dedupe, keep order
+        jid, err = _resolve_chat(entry)
+        if not err:
+            ok, err = whatsapp_chat_setting(jid, action, mute_hours)
+            results.append({"chat": entry, "success": ok, "message": err})
+        else:
+            results.append({"chat": entry, "success": False, "message": err})
+    done = sum(r["success"] for r in results)
+    return {"success": done == len(results), "changed": done, "failed": len(results) - done, "results": results}
+
+
+@mcp.tool(annotations=_WRITE)
+@needs_bridge
+def mute_chats(chats: List[str], duration: str = "8h") -> Dict[str, Any]:
+    """Mute or unmute WhatsApp chats on all your devices. Muted chats still collect
+    messages and unread counts; they just don't notify.
+
+    Args:
+        chats: One entry per chat as "Chat name (jid)", using the exact name and JID from
+            list_chats, e.g. ["Flight deals (120363000000000000@g.us)"]. An optional
+            "— reason" after the JID is shown to the user. A name that does not match the chat is refused.
+        duration: "8h", "1w", "always", or "off" to unmute.
+    """
+    if duration == "off":
+        return _apply_setting(chats, "unmute")
+    if duration not in _MUTE_HOURS:
+        return {"success": False, "message": 'duration must be "8h", "1w", "always" or "off"'}
+    return _apply_setting(chats, "mute", _MUTE_HOURS[duration])
+
+
+@mcp.tool(annotations=_WRITE)
+@needs_bridge
+def archive_chats(chats: List[str], archive: bool = True) -> Dict[str, Any]:
+    """Archive (or unarchive) WhatsApp chats on all your devices. Archiving also unpins.
+    An archived chat returns to the main list when a new message arrives, unless the
+    user keeps chats archived in their WhatsApp settings.
+
+    Args:
+        chats: One entry per chat as "Chat name (jid)", using the exact name and JID from
+            list_chats; an optional "— reason" after the JID is shown to the user.
+        archive: False to unarchive.
+    """
+    return _apply_setting(chats, "archive" if archive else "unarchive")
+
+
+@mcp.tool(annotations=_WRITE)
+@needs_bridge
+def pin_chats(chats: List[str], pin: bool = True) -> Dict[str, Any]:
+    """Pin (or unpin) WhatsApp chats to the top of the list on all your devices.
+    WhatsApp allows at most 3 pinned chats; unpin one first if 3 are already pinned.
+
+    Args:
+        chats: One entry per chat as "Chat name (jid)", using the exact name and JID from list_chats.
+        pin: False to unpin.
+    """
+    return _apply_setting(chats, "pin" if pin else "unpin")
 
 
 def _leave_groups(groups: List[str], delete_chat: bool) -> Dict[str, Any]:

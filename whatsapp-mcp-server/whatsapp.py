@@ -846,6 +846,13 @@ def mark_chat(chat_jid: str, read: bool = True) -> Tuple[bool, str]:
         return False, f"Request error: {e}"
 
 
+def chat_setting(chat_jid: str, action: str, mute_hours: float = 0) -> Tuple[bool, str]:
+    """Mute/unmute, archive/unarchive or pin/unpin a chat via the bridge."""
+    data = _bridge("POST", "/chat-setting", timeout=30,
+                   json={"chat_jid": chat_jid, "action": action, "mute_hours": mute_hours})
+    return bool(data.get("success")), data.get("message", "")
+
+
 def leave_group(chat_jid: str, delete_chat: bool = False) -> Tuple[bool, str]:
     """Leave a group via the bridge, optionally deleting the chat on all devices."""
     try:

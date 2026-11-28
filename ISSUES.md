@@ -32,8 +32,8 @@
 
 ## Missing features
 
-3. Download voice notes and images, and transcribe voice notes.
-4. Mute and unmute chats.
+3. **Partly done (28 Nov):** `download_media` returns images, video frames and voice notes inline (downloads deleted after a day unused; the 403 on every download is fixed). Still open: transcribing voice notes, returning document contents.
+4. **Done (28 Nov):** `mute_chats` (8h / 1w / always / off), `archive_chats`, `pin_chats`. Pin and archive use `regular_low`, so they queue while bug 2 lasts.
 5. Labels, flags, and marking chats red.
 6. Chat lists: reorder them and hide the built-in ones.
 7. Not available in Claude voice calls.

@@ -232,19 +232,7 @@ func (rs *ReadState) MarkRead(ctx context.Context, chatJID string, read bool) (s
 // sets the unread badge on your other devices. WhatsApp keys 1:1 chats by
 // either phone number or LID, so the mutation goes to both forms.
 func (rs *ReadState) syncReadState(ctx context.Context, chat types.JID, read bool, ts time.Time, key *waCommon.MessageKey) error {
-	targets := []types.JID{chat}
-	lids := rs.client.Store.LIDs
-	switch chat.Server {
-	case types.DefaultUserServer:
-		if alt, err := lids.GetLIDForPN(ctx, chat); err == nil && !alt.IsEmpty() {
-			targets = append(targets, alt)
-		}
-	case types.HiddenUserServer:
-		if alt, err := lids.GetPNForLID(ctx, chat); err == nil && !alt.IsEmpty() {
-			targets = append(targets, alt)
-		}
-	}
-	for i, t := range targets {
+	for i, t := range rs.chatTargets(ctx, chat) {
 		k := key
 		if k != nil && i > 0 {
 			k = proto.Clone(key).(*waCommon.MessageKey)
@@ -259,6 +247,24 @@ func (rs *ReadState) syncReadState(ctx context.Context, chat types.JID, read boo
 		}
 	}
 	return nil
+}
+
+// chatTargets returns the chat's JID plus, for a 1:1 chat, its other form
+// (phone number or LID): WhatsApp may key the chat's settings by either.
+func (rs *ReadState) chatTargets(ctx context.Context, chat types.JID) []types.JID {
+	targets := []types.JID{chat}
+	lids := rs.client.Store.LIDs
+	switch chat.Server {
+	case types.DefaultUserServer:
+		if alt, err := lids.GetLIDForPN(ctx, chat); err == nil && !alt.IsEmpty() {
+			targets = append(targets, alt)
+		}
+	case types.HiddenUserServer:
+		if alt, err := lids.GetPNForLID(ctx, chat); err == nil && !alt.IsEmpty() {
+			targets = append(targets, alt)
+		}
+	}
+	return targets
 }
 
 func (rs *ReadState) registerHandler() {

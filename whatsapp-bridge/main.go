@@ -769,6 +769,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 	registerHealthHandler(client)
 	names.registerHandler()
 	readState.registerHandler()
+	readState.registerChatSettingHandler()
 	readState.registerLeaveHandler()
 	readState.registerChannelHandlers()
 	readState.registerUnreadSyncHandlers()
