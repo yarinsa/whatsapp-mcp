@@ -90,6 +90,8 @@ type healthResponse struct {
 	LastEventAt             *time.Time `json:"last_event_at"`
 	SecondsSinceLastEvent   *int64     `json:"seconds_since_last_event"`
 	SecondsSinceLastMessage *int64     `json:"seconds_since_last_message"`
+	// App-state patches waiting for the phone's recovery copy, by collection.
+	QueuedAppState map[string]int `json:"queued_app_state,omitempty"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -132,6 +134,7 @@ func (h *BridgeHealth) Snapshot(client *whatsmeow.Client) healthResponse {
 		LastEventAt:             timePtr(h.lastEventAt),
 		SecondsSinceLastEvent:   since(h.lastEventAt),
 		SecondsSinceLastMessage: since(h.lastMessageAt),
+		QueuedAppState:          stateQueue.Pending(),
 	}
 }
 

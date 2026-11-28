@@ -21,6 +21,15 @@
    - Next: retry with WhatsApp open on the phone. If recovery still doesn't arrive, re-link the device.
      Consider a longer timeout, or an async recovery that applies whenever the phone replies.
 
+## Sync load (done 28 Nov)
+
+- `sync_unread` used to download `regular_low` and `regular_high` in full on every run (and after every
+  reconnect). Now it does one full snapshot per collection per process start (failed ones retried every 6h)
+  and incremental fetches after that; phone markers are kept current from live app-state events.
+- The history backfill stops after 2 unanswered requests in a row (phone offline) instead of waiting through
+  up to 40 timeouts, and reports `phone_offline` and `chats_skipped`.
+- A 409 conflict resyncs incrementally instead of deleting and re-downloading the collection.
+
 ## Missing features
 
 3. Download voice notes and images, and transcribe voice notes.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -182,10 +183,14 @@ func (rs *ReadState) MarkRead(ctx context.Context, chatJID string, read bool) (s
 	}
 
 	if !read {
-		if err := rs.syncReadState(ctx, chat, false, ts, key); err != nil {
+		err := rs.syncReadState(ctx, chat, false, ts, key)
+		if err != nil && !errors.Is(err, errQueued) {
 			return "", fmt.Errorf("mark unread: %w", err)
 		}
 		rs.db.Exec(`UPDATE chats SET marked_unread = 1 WHERE jid = ?`, chatJID)
+		if err != nil {
+			return "Marked as unread here; your other devices follow once the phone answers (queued: open WhatsApp on it)", nil
+		}
 		return "Marked as unread", nil
 	}
 
@@ -212,7 +217,10 @@ func (rs *ReadState) MarkRead(ctx context.Context, chatJID string, read bool) (s
 			return "", fmt.Errorf("send read receipts: %w", err)
 		}
 	}
-	if err := rs.syncReadState(ctx, chat, true, ts, key); err != nil {
+	if err := rs.syncReadState(ctx, chat, true, ts, key); errors.Is(err, errQueued) {
+		rs.setRead(chatJID)
+		return fmt.Sprintf("Read receipts sent for %d stored messages. The unread badge on your other devices clears once the phone answers a sync request (queued: open WhatsApp on it)", count), nil
+	} else if err != nil {
 		rs.log.Errorf("Syncing read state failed for %s: %v", chatJID, err)
 		return "", fmt.Errorf("sent read receipts for %d messages, but clearing the unread badge failed: %w", count, err)
 	}

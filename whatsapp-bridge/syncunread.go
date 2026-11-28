@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -31,33 +32,82 @@ type phoneMarker struct {
 }
 
 type unreadSync struct {
-	mu       sync.Mutex
-	running  bool
-	lastRun  time.Time
-	result   map[string]any
-	markers  map[string]phoneMarker // filled while a sync collects app-state events
+	mu      sync.Mutex
+	running bool
+	lastRun time.Time
+	result  map[string]any
+	// Phone markers, kept current from app-state events (full snapshots and
+	// live patches alike), so a sync only needs an incremental fetch.
+	markers  map[string]phoneMarker
 	deleted  map[string]bool
-	collect  bool
+	fullAt   map[appstate.WAPatchName]time.Time // last full snapshot attempt
+	snapshot map[appstate.WAPatchName]bool      // a full snapshot succeeded since start
 	phoneTot int
 	waiters  map[string]chan *waHistorySync.Conversation
 }
 
-var unreadSyncer = &unreadSync{}
+// errPhoneSilent means an on-demand history request got no answer from the phone.
+var errPhoneSilent = errors.New("phone didn't answer")
 
-// observe records phone-side markers while a sync is collecting.
+// Consecutive unanswered history requests after which a sync stops backfilling.
+const phoneSilentLimit = 2
+
+var unreadSyncer = &unreadSync{
+	markers:  map[string]phoneMarker{},
+	deleted:  map[string]bool{},
+	fullAt:   map[appstate.WAPatchName]time.Time{},
+	snapshot: map[appstate.WAPatchName]bool{},
+}
+
+// A full snapshot downloads the whole collection; retry a failed one at most this often.
+const fullSnapshotRetry = 6 * time.Hour
+
+// observe keeps the phone-side markers current.
 func (u *unreadSync) observe(evt any) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if !u.collect {
-		return
-	}
 	switch v := evt.(type) {
 	case *events.MarkChatAsRead:
 		ts := time.Unix(v.Action.GetMessageRange().GetLastMessageTimestamp(), 0)
 		u.markers[v.JID.ToNonAD().String()] = phoneMarker{read: v.Action.GetRead(), lastTS: ts}
 	case *events.DeleteChat:
 		u.deleted[v.JID.ToNonAD().String()] = true
+	case *events.Message:
+		// A deleted chat that gets a new message is a chat again.
+		delete(u.deleted, v.Info.Chat.ToNonAD().String())
 	}
+}
+
+// fetchMarkers brings the marker collections up to date: a full snapshot the
+// first time (or after a failed one, at most every fullSnapshotRetry), else
+// only the patches since our stored version.
+func (rs *ReadState) fetchMarkers(ctx context.Context) map[string]string {
+	u := unreadSyncer
+	rs.client.EmitAppStateEventsOnFullSync = true
+	modes := map[string]string{}
+	for _, p := range []appstate.WAPatchName{appstate.WAPatchRegularLow, appstate.WAPatchRegularHigh} {
+		u.mu.Lock()
+		full := !u.snapshot[p] && time.Since(u.fullAt[p]) > fullSnapshotRetry
+		if full {
+			u.fullAt[p] = time.Now()
+		}
+		u.mu.Unlock()
+		mode := "incremental"
+		if full {
+			mode = "full"
+		}
+		err := rs.client.FetchAppState(ctx, p, full, false)
+		if err != nil {
+			rs.log.Warnf("sync_unread: app state %s (%s): %v", p, mode, err)
+			mode += " (failed)"
+		} else if full {
+			u.mu.Lock()
+			u.snapshot[p] = true
+			u.mu.Unlock()
+		}
+		modes[string(p)] = mode
+	}
+	return modes
 }
 
 // storeUnreadChats counts unread chats, like the phone's Chats badge does
@@ -122,10 +172,9 @@ func (rs *ReadState) SyncUnread(ctx context.Context, maxChats int) (map[string]a
 		u.mu.Unlock()
 		return nil, fmt.Errorf("a sync is already running")
 	}
-	u.running, u.collect = true, true
-	u.markers, u.deleted = map[string]phoneMarker{}, map[string]bool{}
+	u.running = true
 	u.mu.Unlock()
-	defer func() { u.mu.Lock(); u.running, u.collect = false, false; u.mu.Unlock() }()
+	defer func() { u.mu.Lock(); u.running = false; u.mu.Unlock() }()
 
 	if rs.client == nil || !rs.client.IsConnected() || rs.client.Store.ID == nil {
 		return nil, fmt.Errorf("not connected to WhatsApp")
@@ -135,16 +184,16 @@ func (rs *ReadState) SyncUnread(ctx context.Context, maxChats int) (map[string]a
 	}
 	before := rs.storeUnreadChats()
 
-	// 1. Phone markers: a full app-state read of the patches that carry them.
-	rs.client.EmitAppStateEventsOnFullSync = true
-	for _, p := range []appstate.WAPatchName{appstate.WAPatchRegularLow, appstate.WAPatchRegularHigh} {
-		if err := rs.client.FetchAppState(ctx, p, true, false); err != nil {
-			rs.log.Warnf("sync_unread: app state %s: %v", p, err)
-		}
-	}
+	// 1. Phone markers, from the app-state collections that carry them.
+	fetchModes := rs.fetchMarkers(ctx)
 	u.mu.Lock()
-	u.collect = false
-	markers, deleted := u.markers, u.deleted
+	markers, deleted := map[string]phoneMarker{}, map[string]bool{}
+	for k, v := range u.markers {
+		markers[k] = v
+	}
+	for k := range u.deleted {
+		deleted[k] = true
+	}
 	u.mu.Unlock()
 
 	fixed := map[string]string{}
@@ -237,11 +286,17 @@ func (rs *ReadState) SyncUnread(ctx context.Context, maxChats int) (map[string]a
 		cands = cands[:maxChats]
 	}
 
-	// 5. Backfill each candidate with the newest messages, rate-limited.
-	backfilled := 0
+	// 5. Backfill each candidate with the newest messages, rate-limited. The
+	// phone answers these, so stop after a few silent requests in a row: it's
+	// offline or WhatsApp is closed, and the rest would only time out.
+	backfilled, silent, skipped := 0, 0, 0
 	perChat := []map[string]any{}
 	for i, c := range cands {
 		if ctx.Err() != nil {
+			break
+		}
+		if silent >= phoneSilentLimit {
+			skipped = len(cands) - i
 			break
 		}
 		if i > 0 {
@@ -253,6 +308,11 @@ func (rs *ReadState) SyncUnread(ctx context.Context, maxChats int) (map[string]a
 		entry := map[string]any{"jid": c.jid, "requested": count, "fetched": n}
 		if err != nil {
 			entry["error"] = err.Error()
+		}
+		if errors.Is(err, errPhoneSilent) && n == 0 {
+			silent++
+		} else {
+			silent = 0
 		}
 		backfilled += n
 		var prevUnread int
@@ -291,7 +351,13 @@ func (rs *ReadState) SyncUnread(ctx context.Context, maxChats int) (map[string]a
 		"store_unread_chats_after":  after,
 		"fixed":                     fixedList,
 		"backfill":                  perChat,
+		"app_state_fetch":           fetchModes,
 		"note":                      "WhatsApp doesn't expose the phone's badge count; the phone count is the store's unread chat count after reconciling with the phone's read markers and backfilling likely-unread threads.",
+	}
+	if skipped > 0 {
+		res["phone_offline"] = true
+		res["chats_skipped"] = skipped
+		res["hint"] = fmt.Sprintf("The phone didn't answer %d history requests in a row, so %d chats weren't backfilled. Open WhatsApp on the phone and run sync_unread again.", phoneSilentLimit, skipped)
 	}
 	u.mu.Lock()
 	u.lastRun, u.phoneTot, u.result = time.Now(), after, res
@@ -366,7 +432,7 @@ func (rs *ReadState) fetchLatest(ctx context.Context, j string, count int, wait 
 	}
 	rs.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ?`, j).Scan(&after)
 	if conv == nil {
-		return after - before, nil, fmt.Errorf("phone didn't answer within %s", wait)
+		return after - before, nil, fmt.Errorf("%w within %s", errPhoneSilent, wait)
 	}
 	return after - before, conv, nil
 }

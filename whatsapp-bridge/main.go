@@ -982,6 +982,10 @@ func main() {
 			// Process history sync events
 			handleHistorySync(client, messageStore, v, logger)
 
+		case *events.AppStateSyncComplete:
+			// Covers the phone's recovery copy: send what waited on it.
+			go readState.flushQueued(v.Name)
+
 		case *events.Connected:
 			health.SetConnected()
 			names.StartBackgroundBackfill(time.Minute)
