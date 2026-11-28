@@ -1,6 +1,7 @@
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import TextContent, ToolAnnotations
+from mcp.server.mcpserver.utilities.types import Audio, Image
 from whatsapp import (
     search_contacts as whatsapp_search_contacts,
     list_messages as whatsapp_list_messages,
@@ -31,6 +32,7 @@ from search import search_messages as whatsapp_search_messages
 import dataclasses
 import re
 import unicodedata
+import subprocess
 import functools
 from datetime import datetime
 import os
@@ -376,29 +378,64 @@ def send_audio_message(recipient: str, media_path: str, mark_read: bool = False)
 
 @mcp.tool(annotations=_READ)
 @needs_bridge
-def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
-    """Download media from a WhatsApp message and get the local file path.
-    
+def download_media(message_id: str, chat_jid: str) -> List[Union[TextContent, Image, Audio]]:
+    """Download the media of a WhatsApp message and return it.
+
+    Images come back inline (scaled to at most 1568px), voice notes and other
+    audio inline as audio, and videos as one frame from near the start.
+    Documents return their details only. The bridge keeps downloads for a
+    day; call again to fetch a file once more.
+
     Args:
         message_id: The ID of the message containing the media
         chat_jid: The JID of the chat containing the message
-    
-    Returns:
-        A dictionary containing success status, a status message, and the file path if successful
     """
     file_path = whatsapp_download_media(message_id, chat_jid)
-    
-    if file_path:
-        return {
-            "success": True,
-            "message": "Media downloaded successfully",
-            "file_path": file_path
-        }
-    else:
-        return {
-            "success": False,
-            "message": "Failed to download media"
-        }
+    if not file_path or not os.path.exists(file_path):
+        return [TextContent(type="text", text="Failed to download media (WhatsApp may no longer have it)")]
+    return _media_content(file_path)
+
+
+_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_AUDIO_EXT = {".ogg", ".opus", ".mp3", ".m4a", ".aac", ".wav", ".flac", ".amr"}
+_VIDEO_EXT = {".mp4", ".mov", ".3gp", ".mkv", ".webm"}
+_MAX_INLINE = 4 * 1024 * 1024
+
+
+def _ffmpeg_jpeg(path: str, seek: float = 0) -> Optional[bytes]:
+    """A JPEG of the image (or a video frame at seek seconds), long side at most 1568px."""
+    args = ["ffmpeg", "-v", "error"] + (["-ss", str(seek)] if seek else []) + [
+        "-i", path, "-frames:v", "1",
+        "-vf", "scale='min(1568,iw)':'min(1568,ih)':force_original_aspect_ratio=decrease",
+        "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"]
+    try:
+        return subprocess.run(args, capture_output=True, timeout=60).stdout or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _media_content(path: str) -> List[Union[TextContent, Image, Audio]]:
+    name, ext, size = os.path.basename(path), os.path.splitext(path)[1].lower(), os.path.getsize(path)
+    info = f"{name} ({size // 1024} KB)"
+    if ext in _IMAGE_EXT:
+        data = _ffmpeg_jpeg(path)
+        if data:
+            return [TextContent(type="text", text=f"Image {info}"), Image(data=data, format="jpeg")]
+        if size <= _MAX_INLINE:
+            return [TextContent(type="text", text=f"Image {info}"), Image(path=path)]
+        return [TextContent(type="text", text=f"Image {info} is too large to show")]
+    if ext in _VIDEO_EXT:
+        # Skip a black first frame; clips under a second fall back to frame 0.
+        frame = _ffmpeg_jpeg(path, seek=1) or _ffmpeg_jpeg(path)
+        if frame:
+            return [TextContent(type="text", text=f"Video {info}; showing one frame"), Image(data=frame, format="jpeg")]
+        return [TextContent(type="text", text=f"Video {info}; couldn't extract a frame")]
+    if ext in _AUDIO_EXT:
+        if size <= _MAX_INLINE:
+            fmt = {".opus": "ogg", ".m4a": "mp4", ".mp3": "mpeg", ".amr": "amr"}.get(ext, ext[1:])
+            return [TextContent(type="text", text=f"Audio {info}"), Audio(path=path, format=fmt)]
+        return [TextContent(type="text", text=f"Audio {info} is too large to return")]
+    return [TextContent(type="text", text=f"Document {info}: downloaded, but documents aren't returned inline yet")]
 
 def _is_group(jid: str) -> bool:
     # Groups and communities (a community's announcement group is also @g.us).

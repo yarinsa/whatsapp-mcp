@@ -685,7 +685,9 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 
 	// Check if file already exists
 	if _, err := os.Stat(localPath); err == nil {
-		// File exists, return it
+		// File exists: return it, and keep it a day longer (see cleanMedia).
+		now := time.Now()
+		os.Chtimes(localPath, now, now)
 		return true, mediaType, filename, absPath, nil
 	}
 
@@ -966,6 +968,7 @@ func main() {
 	// Serve /api/health before connecting so a stuck connect is visible.
 	startRESTServer(client, messageStore, bridgePort())
 	go runWatchdog()
+	go runMediaCleaner()
 
 	// Setup event handling for messages and history sync
 	client.AddEventHandler(func(evt interface{}) {
