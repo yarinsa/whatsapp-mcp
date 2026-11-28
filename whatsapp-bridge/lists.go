@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
@@ -271,7 +272,39 @@ func (rs *ReadState) sendAppStateRetry(ctx context.Context, patch appstate.Patch
 	}
 	rs.log.Warnf("App state %s out of sync (%v); resyncing", patch.Type, err)
 	if ferr := rs.client.FetchAppState(ctx, patch.Type, true, false); ferr != nil {
-		return fmt.Errorf("%w (resync also failed: %v)", err, ferr)
+		rs.log.Warnf("Resync of %s failed (%v); asking the phone for a recovery copy", patch.Type, ferr)
+		if rerr := rs.recoverAppState(ctx, patch.Type); rerr != nil {
+			return fmt.Errorf("%w (resync also failed: %v; recovery failed: %v)", err, ferr, rerr)
+		}
 	}
 	return rs.client.SendAppState(ctx, patch)
+}
+
+// recoverAppState replaces a corrupted app-state collection (one whose server
+// patches no longer verify, so a resync can't fix it) with an unencrypted copy
+// from the phone. whatsmeow applies the reply itself; we wait for the stored
+// version to move. The phone has to be online.
+func (rs *ReadState) recoverAppState(ctx context.Context, name appstate.WAPatchName) error {
+	before, _, err := rs.client.Store.AppState.GetAppStateVersion(ctx, string(name))
+	if err != nil {
+		return err
+	}
+	if _, err := rs.client.SendPeerMessage(ctx, whatsmeow.BuildAppStateRecoveryRequest(name)); err != nil {
+		return fmt.Errorf("request recovery: %w", err)
+	}
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline:
+			return fmt.Errorf("the phone didn't answer within 20s: open WhatsApp on it and try again")
+		case <-time.After(500 * time.Millisecond):
+		}
+		v, _, err := rs.client.Store.AppState.GetAppStateVersion(ctx, string(name))
+		if err == nil && v > before {
+			rs.log.Infof("Recovered app state %s at version %d", name, v)
+			return nil
+		}
+	}
 }
