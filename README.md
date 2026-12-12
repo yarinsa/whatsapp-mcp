@@ -205,6 +205,9 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_last_interaction**: Get the most recent message with a contact
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Send a WhatsApp message to a specified phone number or group JID
+- **schedule_message**: Schedule a text message with WhatsApp's own scheduled messages (10 minutes to 14 days ahead), so it goes out even if the server is down
+- **list_scheduled_messages** / **cancel_scheduled_message**: See or cancel messages scheduled through this server (not ones scheduled in the app)
+  - Scheduled messages that others send you, or that you schedule on your phone, join the chat when their time comes
 - **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
 - **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
 - **mark_direct_chats_read**: Mark one or more 1:1 chats as read (read receipts + clears the unread badge on your phone)

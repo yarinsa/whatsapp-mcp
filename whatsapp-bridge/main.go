@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -36,6 +37,9 @@ import (
 
 // readState tracks unread counts and marks chats read (see readstate.go).
 var readState *ReadState
+
+// scheduler schedules messages and reveals received ones (see schedule.go, reveal.go).
+var scheduler *Scheduler
 
 // names resolves JIDs to contact and group names (see names.go).
 var names *NameResolver
@@ -106,6 +110,10 @@ func NewMessageStore() (*MessageStore, error) {
 	if err := migrateNames(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to migrate name schema: %v", err)
+	}
+	if err := errors.Join(migrateSchedule(db), migrateReveal(db)); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to create scheduled messages tables: %v", err)
 	}
 
 	return &MessageStore{db: db}, nil
@@ -212,7 +220,14 @@ func extractTextContent(msg *waProto.Message) string {
 		return extendedText.GetText()
 	}
 
-	// For now, we're ignoring non-text messages
+	// Media captions; a message has at most one of these.
+	for _, caption := range []string{
+		msg.GetImageMessage().GetCaption(), msg.GetVideoMessage().GetCaption(), msg.GetDocumentMessage().GetCaption(),
+	} {
+		if caption != "" {
+			return caption
+		}
+	}
 	return ""
 }
 
@@ -464,6 +479,12 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
 	}
 
+	// Check for sticker message
+	if st := msg.GetStickerMessage(); st != nil {
+		return "sticker", "sticker_" + time.Now().Format("20060102_150405") + ".webp",
+			st.GetURL(), st.GetMediaKey(), st.GetFileSHA256(), st.GetFileEncSHA256(), st.GetFileLength()
+	}
+
 	// Check for document message
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		filename := doc.GetFileName()
@@ -477,8 +498,9 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 	return "", "", "", nil, nil, nil, 0
 }
 
-// Handle regular incoming messages with media support
-func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, logger waLog.Logger) {
+// Handle regular incoming messages with media support. updateUnread is false for
+// messages that must not change the chat's unread count.
+func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, updateUnread bool, logger waLog.Logger) {
 	health.Touch(msg.Info.Timestamp)
 
 	chatJID := msg.Info.Chat.String()
@@ -534,7 +556,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	if err != nil {
 		logger.Warnf("Failed to store message: %v", err)
 	} else {
-		if seen == 0 {
+		if seen == 0 && updateUnread {
 			readState.OnStoredMessage(chatJID, msg.Info.IsFromMe)
 		}
 		// Log message reception
@@ -704,7 +726,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	// Create a downloader that implements DownloadableMessage
 	var waMediaType whatsmeow.MediaType
 	switch mediaType {
-	case "image":
+	case "image", "sticker": // stickers use the image keys
 		waMediaType = whatsmeow.MediaImage
 	case "video":
 		waMediaType = whatsmeow.MediaVideo
@@ -958,6 +980,16 @@ func main() {
 	readState = &ReadState{client: client, db: messageStore.db, log: logger}
 	repairLastMessageTimes(messageStore.db, logger)
 
+	scheduler = &Scheduler{client: client, store: messageStore, log: logger,
+		deliver: func(msg *events.Message, countUnread bool) {
+			handleMessage(client, messageStore, msg, countUnread, logger)
+		}}
+	if err := watchNodes(client, scheduler.seeNode, "message", "notification"); err != nil {
+		logger.Errorf("%v", err)
+	}
+	scheduler.registerHandlers()
+	go scheduler.Run()
+
 	// Serve /api/health before connecting so a stuck connect is visible.
 	startRESTServer(client, messageStore, bridgePort())
 	go runWatchdog()
@@ -972,7 +1004,8 @@ func main() {
 		switch v := evt.(type) {
 		case *events.Message:
 			// Process regular messages
-			handleMessage(client, messageStore, v, logger)
+			handleMessage(client, messageStore, v, true, logger)
+			scheduler.HandleEvent(v)
 
 		case *events.HistorySync:
 			// Process history sync events
@@ -1151,15 +1184,10 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
+				scheduler.FromHistory(jid, msg.Message)
+
 				// Extract text content
-				var content string
-				if msg.Message.Message != nil {
-					if conv := msg.Message.Message.GetConversation(); conv != "" {
-						content = conv
-					} else if ext := msg.Message.Message.GetExtendedTextMessage(); ext != nil {
-						content = ext.GetText()
-					}
-				}
+				content := extractTextContent(msg.Message.Message)
 
 				// Extract media info
 				var mediaType, filename, url string

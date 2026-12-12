@@ -72,6 +72,7 @@ class Chat:
     last_sender: Optional[str] = None
     last_is_from_me: Optional[bool] = None
     last_sender_name: Optional[str] = None
+    last_media_type: Optional[str] = None  # image, video, audio, sticker or document; last_message is then its caption
     unread_count: int = 0
     marked_unread: bool = False
 
@@ -364,9 +365,9 @@ def list_chats(
         
         # Build base query
         last_cols = (
-            "messages.content, messages.sender, messages.is_from_me"
+            "messages.content, messages.sender, messages.is_from_me, messages.media_type"
             if include_last_message
-            else "NULL, NULL, NULL"
+            else "NULL, NULL, NULL, NULL"
         )
         query_parts = [f"""
             SELECT
@@ -417,7 +418,8 @@ def list_chats(
                 last_message_time=datetime.fromisoformat(chat_data[2]) if chat_data[2] else None,
                 last_message=chat_data[3],
                 last_sender=chat_data[4],
-                last_is_from_me=chat_data[5]
+                last_is_from_me=chat_data[5],
+                last_media_type=chat_data[6] or None
             )
             if chat.last_sender and not chat.last_is_from_me:
                 chat.last_sender_name = get_sender_name(chat.last_sender)
@@ -512,7 +514,8 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
                 c.last_message_time,
                 m.content as last_message,
                 m.sender as last_sender,
-                m.is_from_me as last_is_from_me
+                m.is_from_me as last_is_from_me,
+                m.media_type as last_media_type
             FROM chats c
             JOIN messages m ON c.jid = m.chat_jid
             WHERE m.sender = ? OR c.jid = ?
@@ -530,7 +533,8 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
                 last_message_time=datetime.fromisoformat(chat_data[2]) if chat_data[2] else None,
                 last_message=chat_data[3],
                 last_sender=chat_data[4],
-                last_is_from_me=chat_data[5]
+                last_is_from_me=chat_data[5],
+                last_media_type=chat_data[6] or None
             )
             result.append(chat)
             
@@ -600,9 +604,9 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
         cursor = conn.cursor()
         
         if include_last_message:
-            cols = "m.content, m.sender, m.is_from_me"
+            cols = "m.content, m.sender, m.is_from_me, m.media_type"
         else:
-            cols = "NULL, NULL, NULL"
+            cols = "NULL, NULL, NULL, NULL"
         query = f"""
             SELECT c.jid, c.name, c.last_message_time, {cols}
             FROM chats c
@@ -629,7 +633,8 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
             last_message_time=datetime.fromisoformat(chat_data[2]) if chat_data[2] else None,
             last_message=chat_data[3],
             last_sender=chat_data[4],
-            last_is_from_me=chat_data[5]
+            last_is_from_me=chat_data[5],
+            last_media_type=chat_data[6] or None
         )
         attach_read_state(conn, [chat])
         return chat
@@ -655,7 +660,8 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
                 c.last_message_time,
                 m.content as last_message,
                 m.sender as last_sender,
-                m.is_from_me as last_is_from_me
+                m.is_from_me as last_is_from_me,
+                m.media_type as last_media_type
             FROM chats c
             LEFT JOIN messages m ON m.rowid = (
                 SELECT rowid FROM messages lm WHERE lm.chat_jid = c.jid
@@ -675,7 +681,8 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
             last_message_time=datetime.fromisoformat(chat_data[2]) if chat_data[2] else None,
             last_message=chat_data[3],
             last_sender=chat_data[4],
-            last_is_from_me=chat_data[5]
+            last_is_from_me=chat_data[5],
+            last_media_type=chat_data[6] or None
         )
         attach_read_state(conn, [chat])
         return chat
@@ -942,3 +949,18 @@ def unread_state() -> Dict[str, Any]:
         return data
     except (requests.RequestException, ValueError):
         return {}
+
+
+def schedule_message(recipient: str, message: str, send_at: str) -> Dict[str, Any]:
+    """Schedule a text message with WhatsApp itself. send_at is RFC 3339 with an offset."""
+    # The bridge waits up to 75s for WhatsApp's answer; outlast it so the outcome is known.
+    return _bridge("POST", "/schedule", timeout=100,
+                   json={"recipient": recipient, "message": message, "send_at": send_at})
+
+
+def list_scheduled(include_past: bool = False) -> Dict[str, Any]:
+    return _bridge("GET", "/scheduled", params={"all": "1"} if include_past else None)
+
+
+def cancel_scheduled(message_id: str) -> Dict[str, Any]:
+    return _bridge("POST", "/schedule/cancel", timeout=100, json={"id": message_id})

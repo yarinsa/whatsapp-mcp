@@ -26,7 +26,10 @@ from whatsapp import (
     get_lists as whatsapp_get_lists,
     create_list as whatsapp_create_list,
     edit_list as whatsapp_edit_list,
-    set_list_chats as whatsapp_set_list_chats
+    set_list_chats as whatsapp_set_list_chats,
+    schedule_message as whatsapp_schedule_message,
+    list_scheduled as whatsapp_list_scheduled,
+    cancel_scheduled as whatsapp_cancel_scheduled
 )
 from search import search_messages as whatsapp_search_messages
 
@@ -194,7 +197,7 @@ def search_messages(
         after: ISO date/time, inclusive
         before: ISO date/time, exclusive
         from_me: True for only my messages, False for only others'
-        media_type: image, video, audio or document
+        media_type: image, video, audio, sticker or document
         sort: "recent" (default) or "relevance"
         limit: Max results (default 30)
         page: Page number
@@ -221,6 +224,8 @@ def list_chats(
         sort_by: Field to sort results by, either "last_active" or "name" (default "last_active")
         unread_only: Only return chats with unread messages or marked unread (default False)
 
+    When the last message is media, last_media_type is image, video, audio, sticker or
+    document and last_message is its caption (empty if it has none).
     Each chat includes unread_count and marked_unread. With unread_only=True the result
     is {"chats": [...], "phone_unread_chats", "store_unread_chats" (unread chats, like the phone badge), "store_unread_messages", "drift"}; when drift
     is true, call sync_unread first so messages missed while the bridge was down appear.
@@ -338,6 +343,66 @@ def send_message(recipient: str, message: str, mark_read: bool = False) -> Dict[
 
 @mcp.tool(annotations=_WRITE)
 @needs_bridge
+def schedule_message(recipient: str, message: str, send_at: str) -> Dict[str, Any]:
+    """Schedule a WhatsApp text message to a person or group for later.
+
+    Uses WhatsApp's own scheduled messages, so it goes out on time even if this
+    server is down. Text only. WhatsApp accepts times from 10 minutes to 14 days ahead.
+    To change a scheduled message, cancel it and schedule a new one.
+
+    Args:
+        recipient: Who gets it, as "Name (jid)" with the exact name and JID from list_chats
+            or search_contacts, e.g. "Dana Levi (972501234567@s.whatsapp.net)" or
+            "Family (120363000000000000@g.us)". The user reviews this before approving,
+            and a name that does not match the chat is refused.
+        message: The message text to send
+        send_at: When to send it, as ISO 8601 in the user's local time with its UTC offset,
+            e.g. "2026-12-14T08:30:00+02:00". A time without an offset is refused.
+            Seconds are dropped.
+    """
+    try:
+        when = datetime.fromisoformat(send_at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return {"success": False, "message": 'send_at must be ISO 8601, e.g. "2026-12-14T08:30:00+02:00"'}
+    if when.utcoffset() is None:
+        return {"success": False, "message": "send_at needs a UTC offset, e.g. +02:00; nothing was scheduled"}
+    jid, err = _resolve_chat(recipient)
+    if err:
+        return {"success": False, "message": err}
+    return whatsapp_schedule_message(jid, message, when.isoformat())
+
+
+@mcp.tool(annotations=_READ)
+@needs_bridge
+def list_scheduled_messages(include_past: bool = False) -> Dict[str, Any]:
+    """List messages scheduled with schedule_message that haven't gone out yet, soonest
+    first. Messages scheduled in the WhatsApp app itself aren't included. Times are UTC.
+
+    Status is "scheduled", or "unconfirmed" when WhatsApp gave no clear answer and the
+    message may or may not go out. Past ones are "sent" or "failed" (as WhatsApp reported),
+    "cancelled", or "released": the time passed with no word from WhatsApp.
+
+    Args:
+        include_past: Also return messages that went out, failed or were cancelled (default False)
+    """
+    return whatsapp_list_scheduled(include_past)
+
+
+@mcp.tool(annotations=_WRITE)
+@needs_bridge
+def cancel_scheduled_message(message_id: str, summary: str) -> Dict[str, Any]:
+    """Cancel a message scheduled with schedule_message before it goes out.
+
+    Args:
+        message_id: The id from list_scheduled_messages or schedule_message
+        summary: What is being cancelled, shown to the user for approval: the chat, the
+            time and a truncated quote, e.g. "Dana Levi, Mon 08:30: 'Happy birthday…'"
+    """
+    return whatsapp_cancel_scheduled(message_id)
+
+
+@mcp.tool(annotations=_WRITE)
+@needs_bridge
 def send_file(recipient: str, media_path: str, mark_read: bool = False) -> Dict[str, Any]:
     """Send a file (picture, video, document or raw audio) to a person or group.
 
@@ -446,15 +511,20 @@ def _is_group(jid: str) -> bool:
 _CHAT_ENTRY = re.compile(r"^\s*(?P<name>.*?)\s*\((?P<jid>[^()\s]+@[\w.]+|\d{6,})\)\s*(?:[-–—:·|]\s*(?P<summary>.*\S))?\s*$")
 _ENTRY_FORMAT = 'Use the format "Chat name (jid)", e.g. "Dana Levi (972501234567@s.whatsapp.net)"'
 
-# Bidi marks and zero-width characters that WhatsApp names often carry invisibly.
-_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"))
+
+def _invisible(c: str) -> bool:
+    """Characters WhatsApp names carry that nobody sees: format characters (bidi marks,
+    zero-width), private-use ones (emoji from old phones) and emoji variation selectors."""
+    return unicodedata.category(c) in ("Cf", "Co") or "\ufe00" <= c <= "\ufe0f"
+
+
 _APOSTROPHES = str.maketrans({c: "'" for c in "\u2018\u2019\u201b\u02bc\u2032\u00b4`"})
 
 
 def _norm_name(name: Optional[str]) -> str:
     """Canonical form of a display name for comparison: NFC, no invisible marks,
     one kind of apostrophe, whitespace trimmed and collapsed, case-folded."""
-    n = unicodedata.normalize("NFC", name or "").translate(_INVISIBLE).translate(_APOSTROPHES)
+    n = "".join(c for c in unicodedata.normalize("NFC", name or "") if not _invisible(c)).translate(_APOSTROPHES)
     return " ".join(n.split()).casefold()
 
 
