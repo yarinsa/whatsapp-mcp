@@ -332,7 +332,9 @@ def send_message(recipient: str, message: str, mark_read: bool = False) -> Dict[
             "Family (120363000000000000@g.us)". For a number with no chat yet use
             "Name (972501234567)". The user reviews this before approving, and a name
             that does not match the chat is refused.
-        message: The message text to send
+        message: The message text to send. To tag a group member, write "@" and their phone
+            number or LID digits from search_contacts, e.g. "@972501234567"; WhatsApp shows
+            their name instead. Tagging someone who isn't in the group is refused.
         mark_read: Also mark the chat read (sending read receipts) after the message is sent
     """
     jid, err = _resolve_chat(recipient)
@@ -355,7 +357,9 @@ def schedule_message(recipient: str, message: str, send_at: str) -> Dict[str, An
             or search_contacts, e.g. "Dana Levi (972501234567@s.whatsapp.net)" or
             "Family (120363000000000000@g.us)". The user reviews this before approving,
             and a name that does not match the chat is refused.
-        message: The message text to send
+        message: The message text to send. To tag a group member, write "@" and their phone
+            number or LID digits from search_contacts, e.g. "@972501234567"; WhatsApp shows
+            their name instead. Tagging someone who isn't in the group is refused.
         send_at: When to send it, as ISO 8601 in the user's local time with its UTC offset,
             e.g. "2026-12-14T08:30:00+02:00". A time without an offset is refused.
             Seconds are dropped.

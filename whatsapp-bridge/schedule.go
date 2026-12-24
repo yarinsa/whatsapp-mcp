@@ -100,8 +100,9 @@ func checkScheduleTime(at, now time.Time) (time.Time, error) {
 	return at, nil
 }
 
-// sealScheduled encrypts text so that only the holder of the returned key can read it.
-func sealScheduled(text string) (msg *waE2E.Message, key []byte, keyID string, err error) {
+// sealScheduled encrypts content so that only the holder of the returned key can
+// read it. It adds the message secret to content.
+func sealScheduled(content *waE2E.Message) (msg *waE2E.Message, key []byte, keyID string, err error) {
 	buf := make([]byte, 32+32+12+16)
 	if _, err = rand.Read(buf); err != nil {
 		return nil, nil, "", err
@@ -109,10 +110,8 @@ func sealScheduled(text string) (msg *waE2E.Message, key []byte, keyID string, e
 	key, secret, iv := buf[:32], buf[32:64], buf[64:76]
 	keyID = strings.ToUpper(hex.EncodeToString(buf[76:]))
 
-	plain, err := proto.Marshal(&waE2E.Message{
-		Conversation:       proto.String(text),
-		MessageContextInfo: &waE2E.MessageContextInfo{MessageSecret: secret},
-	})
+	content.MessageContextInfo = &waE2E.MessageContextInfo{MessageSecret: secret}
+	plain, err := proto.Marshal(content)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -182,7 +181,12 @@ func (s *Scheduler) Schedule(ctx context.Context, recipient, text string, at tim
 	if !s.client.IsConnected() {
 		return nil, errors.New("not connected to WhatsApp")
 	}
-	msg, key, keyID, err := sealScheduled(text)
+	content, err := newTextMessage(ctx, s.client, to, text)
+	if err != nil {
+		return nil, fmt.Errorf("nothing was scheduled: %w", err)
+	}
+	text = extractTextContent(content)
+	msg, key, keyID, err := sealScheduled(content)
 	if err != nil {
 		return nil, err
 	}

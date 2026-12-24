@@ -75,7 +75,7 @@ func TestRevealEitherOrder(t *testing.T) {
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
 			t.Run(fmt.Sprint(keyFirst), func(t *testing.T) {
 				s, got := testScheduler(t)
-				msg, key, keyID, _ := sealScheduled("hello")
+				msg, key, keyID, _ := sealScheduled(&waE2E.Message{Conversation: proto.String("hello")})
 				steps := []func(){func() { s.HandleEvent(msgEvent("A", dana, false, msg)) }, func() { s.seeNode(revealNode(keyID, key, enc)) }}
 				if keyFirst {
 					steps[0], steps[1] = steps[1], steps[0]
@@ -99,7 +99,7 @@ func TestPhoneScheduledWaitsAndCanBeCancelled(t *testing.T) {
 	me := types.NewJID("1", types.HiddenUserServer)
 	at := time.Now().Add(time.Hour)
 	for _, id := range []string{"KEEP", "DROP"} {
-		msg, key, keyID, _ := sealScheduled(id)
+		msg, key, keyID, _ := sealScheduled(&waE2E.Message{Conversation: proto.String(id)})
 		s.seeNode(&waBinary.Node{Tag: "message", Content: []waBinary.Node{scheduleMeta(keyID, key, at)}})
 		s.HandleEvent(msgEvent(id, me, true, msg))
 	}
@@ -120,7 +120,7 @@ func TestPhoneScheduledWaitsAndCanBeCancelled(t *testing.T) {
 
 func TestRevealFromHistory(t *testing.T) {
 	s, got := testScheduler(t)
-	msg, key, keyID, _ := sealScheduled("old")
+	msg, key, keyID, _ := sealScheduled(&waE2E.Message{Conversation: proto.String("old")})
 	s.FromHistory(testChat, &waWeb.WebMessageInfo{
 		Key:     &waCommon.MessageKey{ID: proto.String("H"), Participant: proto.String(dana.String())},
 		Message: msg,

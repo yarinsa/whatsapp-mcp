@@ -400,7 +400,10 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 			}
 		}
 	} else {
-		msg.Conversation = proto.String(message)
+		msg, err = newTextMessage(context.Background(), client, recipientJID, message)
+		if err != nil {
+			return false, fmt.Sprintf("Nothing was sent: %v", err)
+		}
 	}
 
 	// Send message

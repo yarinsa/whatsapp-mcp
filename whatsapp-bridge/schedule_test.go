@@ -15,7 +15,7 @@ import (
 )
 
 func TestSealScheduledOpensWithKey(t *testing.T) {
-	msg, key, keyID, err := sealScheduled("שלום 🌞")
+	msg, key, keyID, err := sealScheduled(&waE2E.Message{Conversation: proto.String("שלום 🌞")})
 	if err != nil {
 		t.Fatal(err)
 	}
