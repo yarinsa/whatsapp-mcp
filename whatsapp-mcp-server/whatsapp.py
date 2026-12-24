@@ -796,47 +796,20 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
 
-def download_media(message_id: str, chat_jid: str) -> Optional[str]:
-    """Download media from a message and return the local file path.
-    
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
-    
-    Returns:
-        The local file path if download was successful, None otherwise
+def download_media(message_id: str, chat_jid: str) -> Tuple[Optional[str], str]:
+    """Download a message's media via the bridge.
+
+    Returns (local path, file name), or (None, reason) when it failed.
     """
     try:
-        url = f"{WHATSAPP_API_BASE_URL}/download"
-        payload = {
-            "message_id": message_id,
-            "chat_jid": chat_jid
-        }
-        
-        response = requests.post(url, json=payload)
-        
-        if response.status_code == 200:
-            result = response.json()
-            if result.get("success", False):
-                path = result.get("path")
-                print(f"Media downloaded successfully: {path}")
-                return path
-            else:
-                print(f"Download failed: {result.get('message', 'Unknown error')}")
-                return None
-        else:
-            print(f"Error: HTTP {response.status_code} - {response.text}")
-            return None
-            
-    except requests.RequestException as e:
-        print(f"Request error: {str(e)}")
-        return None
-    except json.JSONDecodeError:
-        print(f"Error parsing response: {response.text}")
-        return None
-    except Exception as e:
-        print(f"Unexpected error: {str(e)}")
-        return None
+        response = requests.post(f"{WHATSAPP_API_BASE_URL}/download",
+                                 json={"message_id": message_id, "chat_jid": chat_jid})
+        result = response.json()
+    except requests.RequestException as e:  # includes a reply that isn't JSON
+        return None, f"Download request failed: {e}"
+    if not result.get("success") or not result.get("path"):
+        return None, result.get("message") or "Failed to download media"
+    return result["path"], result.get("filename") or os.path.basename(result["path"])
 
 
 def mark_chat(chat_jid: str, read: bool = True) -> Tuple[bool, str]:

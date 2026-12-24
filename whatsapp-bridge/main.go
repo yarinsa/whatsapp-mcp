@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -662,6 +663,19 @@ func (d *MediaDownloader) GetMediaType() whatsmeow.MediaType {
 	return d.MediaType
 }
 
+var unsafeInName = regexp.MustCompile(`[^A-Za-z0-9]+`)
+
+// mediaCacheName is what a message's media is saved as. The sender picks both
+// the file name and the message ID, so neither may lead out of the chat's
+// folder. Naming by ID also keeps two files with the same name apart.
+func mediaCacheName(messageID, filename string) string {
+	name := unsafeInName.ReplaceAllString(messageID, "_")
+	if ext := unsafeInName.ReplaceAllString(filepath.Ext(filename), ""); ext != "" && len(ext) <= 10 {
+		name += "." + ext
+	}
+	return name
+}
+
 // Function to download media from a message
 func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
 	// Query the database for the message
@@ -700,7 +714,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	}
 
 	// Generate a local path for the file
-	localPath = fmt.Sprintf("%s/%s", chatDir, filename)
+	localPath = filepath.Join(chatDir, mediaCacheName(messageID, filename))
 
 	// Get absolute path
 	absPath, err := filepath.Abs(localPath)
