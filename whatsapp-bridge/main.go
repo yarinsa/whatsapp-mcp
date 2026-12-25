@@ -117,12 +117,29 @@ func NewMessageStore() (*MessageStore, error) {
 		return nil, fmt.Errorf("failed to create scheduled messages tables: %v", err)
 	}
 
-	if err := migrateOptions(db); err != nil {
+	if err := errors.Join(migrateOptions(db), migrateTranscripts(db)); err != nil {
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("failed to migrate messages schema: %v", err)
 	}
 
 	return &MessageStore{db: db}, nil
+}
+
+// migrateTranscripts creates the table the MCP server fills with transcripts of
+// voice messages. It is apart from messages because history syncs replace rows
+// there; that doesn't fire the trigger, only deleting a message does.
+func migrateTranscripts(db *sql.DB) error {
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS transcripts (
+			message_id TEXT NOT NULL,
+			chat_jid TEXT NOT NULL,
+			text TEXT NOT NULL,
+			PRIMARY KEY (message_id, chat_jid)
+		);
+		CREATE TRIGGER IF NOT EXISTS drop_transcript AFTER DELETE ON messages BEGIN
+			DELETE FROM transcripts WHERE message_id = old.id AND chat_jid = old.chat_jid;
+		END;`)
+	return err
 }
 
 // Close the database connection

@@ -220,3 +220,35 @@ func TestOptionsAreStored(t *testing.T) {
 		t.Fatalf("plain text got options %q", none.String)
 	}
 }
+
+func TestTranscriptsOutliveHistorySyncs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now()
+	store.StoreChat("1@lid", "Dana", "fallback", now)
+	save := func() {
+		if err := store.StoreMessage("v", "1@lid", "1", "", nil, now, false, "audio", "a.ogg", "", nil, nil, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() (n int) {
+		store.db.QueryRow(`SELECT COUNT(*) FROM transcripts`).Scan(&n)
+		return n
+	}
+	save()
+	if _, err := store.db.Exec(`INSERT INTO transcripts VALUES ('v', '1@lid', 'hi')`); err != nil {
+		t.Fatal(err)
+	}
+	save()
+	if count() != 1 {
+		t.Fatal("storing the message again dropped its transcript")
+	}
+	store.db.Exec(`DELETE FROM messages WHERE chat_jid = '1@lid'`)
+	if count() != 0 {
+		t.Fatal("the transcript outlived its deleted message")
+	}
+}
