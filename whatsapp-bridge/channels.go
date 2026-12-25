@@ -39,10 +39,15 @@ func (rs *ReadState) SyncChannelNames(ctx context.Context) {
 // Channels returns the followed channels, plus those that only have messages
 // stored here. WhatsApp's own list can leave out a channel, so those are looked
 // up one by one.
-func (rs *ReadState) Channels(ctx context.Context) ([]map[string]any, error) {
+//
+// The note says what WhatsApp answered when its list came back empty.
+func (rs *ReadState) Channels(ctx context.Context) (channels []map[string]any, note string, err error) {
 	list, err := rs.client.GetSubscribedNewsletters(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if len(list) == 0 {
+		note = "WhatsApp listed no followed channels. Its answer: " + rs.rawChannelList(ctx)
 	}
 	out := []map[string]any{}
 	listed := map[string]bool{}
@@ -64,7 +69,7 @@ func (rs *ReadState) Channels(ctx context.Context) ([]map[string]any, error) {
 	rows, err := rs.db.QueryContext(ctx, `SELECT jid, COALESCE(name, '') FROM chats WHERE jid LIKE '%@newsletter'
 		ORDER BY julianday(last_message_time) DESC LIMIT 20`)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var stored [][2]string
 	for rows.Next() {
@@ -82,11 +87,25 @@ func (rs *ReadState) Channels(ctx context.Context) ([]map[string]any, error) {
 		if n, err := rs.client.GetNewsletterInfo(ctx, jid); err == nil && n != nil {
 			add(n, false)
 		} else {
-			out = append(out, map[string]any{"jid": c[0], "name": c[1], "followed": false,
-				"note": "WhatsApp returned no details for this channel"})
+			why := "WhatsApp returned no details for this channel"
+			if err != nil {
+				why += ": " + err.Error()
+			}
+			out = append(out, map[string]any{"jid": c[0], "name": c[1], "followed": false, "note": why})
 		}
 	}
-	return out, nil
+	return out, note, nil
+}
+
+// rawChannelList is the start of WhatsApp's answer to the followed channels
+// query. An empty list looks the same as one whatsmeow couldn't read.
+func (rs *ReadState) rawChannelList(ctx context.Context) string {
+	const querySubscribed = "6388546374527196" // querySubscribedNewsletters in whatsmeow
+	raw, err := rs.client.DangerousInternals().SendMexIQ(ctx, querySubscribed, map[string]any{})
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("%.500s", raw)
 }
 
 // findChannel looks up a channel by JID or invite link.
@@ -135,12 +154,16 @@ func (rs *ReadState) registerChannelHandlers(deliver func(*events.Message)) {
 	}
 	http.HandleFunc("/api/channels", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		out, err := rs.Channels(r.Context())
+		out, note, err := rs.Channels(r.Context())
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "channels": out})
+		reply := map[string]any{"success": true, "channels": out}
+		if note != "" {
+			reply["note"] = note
+		}
+		json.NewEncoder(w).Encode(reply)
 	})
 	// Fetches a page of messages from WhatsApp's servers (not the phone) and
 	// stores them. It doesn't mark them viewed.
