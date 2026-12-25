@@ -905,6 +905,28 @@ def list_channels() -> Dict[str, Any]:
         return {"success": False, "message": f"Request error: {e}"}
 
 
+def channel_messages(channel: str, count: int, before: int) -> Dict[str, Any]:
+    """Fetch a page of a channel's messages live, newest first, as shown text."""
+    data = _bridge("POST", "/channel-messages", json={"channel": channel, "count": count, "before": before})
+    if not data.get("success"):
+        return data
+    ids = data.pop("message_ids")
+    conn = connect()
+    try:
+        rows = conn.execute(
+            f"""SELECT m.timestamp, {shown('m')}, m.id, m.media_type FROM messages m
+                WHERE m.chat_jid = ? AND m.id IN ({','.join('?' * len(ids))})
+                ORDER BY julianday(m.timestamp) DESC""", (data["jid"], *ids)).fetchall()
+    finally:
+        conn.close()
+    data["count"] = len(rows)
+    data["messages"] = "".join(
+        f"[{datetime.fromisoformat(timestamp):%Y-%m-%d %H:%M:%S}] "
+        + (f"[{media_type} - Message ID: {message_id}] " if media_type else "") + f"{text or ''}\n"
+        for timestamp, text, message_id, media_type in rows)
+    return data
+
+
 def unfollow_channel(jid: str) -> Tuple[bool, str]:
     """Unfollow a channel (newsletter) via the bridge."""
     try:

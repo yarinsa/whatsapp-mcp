@@ -24,6 +24,7 @@ from whatsapp import (
     sync_unread as whatsapp_sync_unread,
     unread_state as whatsapp_unread_state,
     list_channels as whatsapp_list_channels,
+    channel_messages as whatsapp_channel_messages,
     unfollow_channel as whatsapp_unfollow_channel,
     get_lists as whatsapp_get_lists,
     create_list as whatsapp_create_list,
@@ -865,8 +866,32 @@ def leave_and_delete_groups(groups: List[str]) -> Dict[str, Any]:
 @needs_bridge
 def list_channels() -> Dict[str, Any]:
     """List the WhatsApp channels (newsletters) you follow, with name, JID
-    (…@newsletter), subscriber count and your role. Channels don't appear in list_chats."""
+    (…@newsletter), subscriber count and your role. Channels with followed=false only
+    have messages stored here. Read a channel with read_channel_messages."""
     return whatsapp_list_channels()
+
+
+@mcp.tool(annotations=_READ)
+@needs_bridge
+def read_channel_messages(channel: str, limit: int = 20, before: int = 0) -> Dict[str, Any]:
+    """Read a WhatsApp channel's latest messages, live from WhatsApp, newest first.
+
+    Use this for channels instead of list_messages and fetch_chat_history: channel
+    messages mostly don't arrive on their own, so the stored copy is old or missing.
+    Works for a public channel the user doesn't follow too, given its link. It doesn't
+    mark anything as read. The messages are saved, so afterwards search_messages finds
+    them and download_media opens their files (with the returned jid as chat_jid).
+
+    Args:
+        channel: The channel's JID (…@newsletter) from list_channels, or its link
+            (https://whatsapp.com/channel/…).
+        limit: How many messages to fetch (1-100, default 20).
+        before: To page further back, the next_before of the previous result.
+    """
+    jid = re.search(r"\d+@newsletter", channel)
+    if not jid and "whatsapp.com/channel/" not in channel:
+        return {"success": False, "message": "Pass the channel's JID from list_channels, or its whatsapp.com/channel/ link"}
+    return whatsapp_channel_messages(jid.group() if jid else channel.strip(), max(1, min(limit, 100)), max(0, before))
 
 
 @mcp.tool(annotations=_DESTRUCTIVE)
@@ -882,7 +907,7 @@ def unfollow_channels(channels: List[str]) -> Dict[str, Any]:
             does not match, or a missing summary is refused. Only include channels the user
             chose to unfollow.
     """
-    known = {c["jid"]: c["name"] for c in whatsapp_list_channels().get("channels", [])}
+    known = {c["jid"]: c["name"] for c in whatsapp_list_channels().get("channels", []) if c["followed"]}
     results = []
     for entry in dict.fromkeys(channels):
         name, jid = _parse_chat_entry(entry or "")
