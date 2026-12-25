@@ -198,6 +198,8 @@ Claude can access the following tools to interact with WhatsApp:
 - **bridge_status**: Check whether the bridge is running, connected, and when the last message synced
 - **search_contacts**: Search for people by name (Hebrew or English, saved or push name) or phone number; returns name, phone JID and LID
 - **list_messages**: Retrieve messages with optional filters and context
+  - Messages with buttons, lists or menus show their options after the text: `Choose your card type  [1] AMEX Centurion  [2] AMEX Platinum`. To pick one, send its label as a normal message
+  - Types that can't be read show as `[unsupported: <type>]`
 - **list_chats**: List chats with name, JID, last message, `unread_count` and `marked_unread`; `unread_only=True` lists only unread chats
 - **get_chat**: Get information about a specific chat
 - **get_direct_chat_by_contact**: Find a direct chat with a specific contact

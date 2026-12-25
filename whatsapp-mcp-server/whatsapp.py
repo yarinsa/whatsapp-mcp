@@ -29,10 +29,29 @@ def normalize_name(text: Optional[str]) -> str:
     return text.casefold().strip()
 
 
+def with_options(content: Optional[str], options: Optional[str]) -> Optional[str]:
+    """Message text followed by the buttons or list rows it offers: "Pick one  [1] Yes  [2] No"."""
+    if not options:
+        return content
+    parts, section = [content] if content else [], ""
+    for o in json.loads(options):
+        text = f"[{o['index']}] {o['label']}"
+        if o.get("description"):
+            text += f" - {o['description']}"
+        if o.get("url"):
+            text += f" ({o['url']})"
+        if o.get("section") and o["section"] != section:
+            section = o["section"]
+            text = f"{section}: {text}"
+        parts.append(text)
+    return "  ".join(parts)
+
+
 def connect() -> sqlite3.Connection:
-    """Open messages.db with a busy timeout and the `norm()` SQL function."""
+    """Open messages.db with a busy timeout and the `norm()` and `with_options()` SQL functions."""
     conn = sqlite3.connect(MESSAGES_DB_PATH, timeout=5)
     conn.create_function("norm", 1, normalize_name, deterministic=True)
+    conn.create_function("with_options", 2, with_options, deterministic=True)
     return conn
 
 
@@ -168,7 +187,7 @@ def list_messages(
         cursor = conn.cursor()
         
         # Build base query
-        query_parts = ["SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type FROM messages"]
+        query_parts = ["SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.media_type FROM messages"]
         query_parts.append("JOIN chats ON messages.chat_jid = chats.jid")
         where_clauses = []
         params = []
@@ -202,7 +221,7 @@ def list_messages(
             
         if query:
             for word in query.split():
-                where_clauses.append("LOWER(messages.content) LIKE LOWER(?)")
+                where_clauses.append("LOWER(with_options(messages.content, messages.options)) LIKE LOWER(?)")
                 params.append(f"%{word}%")
             
         if where_clauses:
@@ -268,7 +287,7 @@ def get_message_context(
         
         # Get the target message first
         cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type
+            SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.id = ? AND (? IS NULL OR messages.chat_jid = ?)
@@ -292,7 +311,7 @@ def get_message_context(
         
         # Get messages before
         cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type
+            SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.chat_jid = ? AND julianday(messages.timestamp) < julianday(?)
@@ -315,7 +334,7 @@ def get_message_context(
         
         # Get messages after
         cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type
+            SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.chat_jid = ? AND julianday(messages.timestamp) > julianday(?)
@@ -365,7 +384,7 @@ def list_chats(
         
         # Build base query
         last_cols = (
-            "messages.content, messages.sender, messages.is_from_me, messages.media_type"
+            "with_options(messages.content, messages.options), messages.sender, messages.is_from_me, messages.media_type"
             if include_last_message
             else "NULL, NULL, NULL, NULL"
         )
@@ -512,7 +531,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
                 c.jid,
                 c.name,
                 c.last_message_time,
-                m.content as last_message,
+                with_options(m.content, m.options) as last_message,
                 m.sender as last_sender,
                 m.is_from_me as last_is_from_me,
                 m.media_type as last_media_type
@@ -559,7 +578,7 @@ def get_last_interaction(jid: str) -> str:
                 m.timestamp,
                 m.sender,
                 c.name,
-                m.content,
+                with_options(m.content, m.options),
                 m.is_from_me,
                 c.jid,
                 m.id,
@@ -604,7 +623,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
         cursor = conn.cursor()
         
         if include_last_message:
-            cols = "m.content, m.sender, m.is_from_me, m.media_type"
+            cols = "with_options(m.content, m.options), m.sender, m.is_from_me, m.media_type"
         else:
             cols = "NULL, NULL, NULL, NULL"
         query = f"""
@@ -658,7 +677,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
                 c.jid,
                 c.name,
                 c.last_message_time,
-                m.content as last_message,
+                with_options(m.content, m.options) as last_message,
                 m.sender as last_sender,
                 m.is_from_me as last_is_from_me,
                 m.media_type as last_media_type

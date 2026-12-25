@@ -33,8 +33,8 @@ def ensure_index(conn: sqlite3.Connection) -> int:
     with conn:
         cur = conn.execute(
             """INSERT INTO messages_fts(rowid, content)
-               SELECT rowid, content FROM messages
-               WHERE rowid > ? AND content IS NOT NULL AND content != ''""",
+               SELECT rowid, with_options(content, options) FROM messages
+               WHERE rowid > ? AND COALESCE(with_options(content, options), '') != ''""",
             (last,),
         )
         conn.execute(
@@ -132,7 +132,7 @@ def search_messages(
             where.append("messages_fts MATCH ?")
             params.append(" AND ".join('"' + w.replace('"', '""') + '"' for w in fts_words))
         for w in short_words:
-            where.append("m.content LIKE ?")
+            where.append("with_options(m.content, m.options) LIKE ?")
             params.append(f"%{w}%")
         if chat_jid:
             where.append("m.chat_jid = ?")
@@ -157,7 +157,7 @@ def search_messages(
         order = "f.rank" if sort == "relevance" and fts_words else "julianday(m.timestamp) DESC"
         sql = f"""
             SELECT m.id, m.chat_jid, c.name, m.sender, m.is_from_me, m.timestamp,
-                   m.content, m.media_type
+                   with_options(m.content, m.options), m.media_type
             FROM messages m {join}
             LEFT JOIN chats c ON c.jid = m.chat_jid
             WHERE {' AND '.join(where)}
