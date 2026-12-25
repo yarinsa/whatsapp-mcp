@@ -281,7 +281,8 @@ To log in, you don't need a password. When a client connects, a 6-digit code
 is sent to your own WhatsApp chat ("Message yourself"). Enter the code on the
 login page to approve the client.
 
-1. Create a Railway service from this repo (it uses `railway.json`).
+1. Create a Railway service from this repo (Railway finds the `Dockerfile` by itself). In its
+   settings, set **Restart Policy** to *Always*: the default gives up after 10 restarts.
 2. Add a **Volume** mounted at `/app/whatsapp-bridge/store`.
 3. Generate a public domain, then set these variables:
    - `PUBLIC_URL`: `https://<your-domain>` (no trailing slash)
