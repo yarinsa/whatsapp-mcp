@@ -481,6 +481,17 @@ func storeSentMessage(client *whatsmeow.Client, messageStore *MessageStore, to t
 	readState.OnStoredMessage(chat.String(), true)
 }
 
+// mediaURL is where a message's file is. Channel posts may carry only the path.
+func mediaURL(m interface {
+	GetURL() string
+	GetDirectPath() string
+}) string {
+	if m.GetURL() == "" && m.GetDirectPath() != "" {
+		return "https://mmg.whatsapp.net" + m.GetDirectPath()
+	}
+	return m.GetURL()
+}
+
 // Extract media info from a message
 func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64) {
 	if msg == nil {
@@ -490,25 +501,25 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 	// Check for image message
 	if img := msg.GetImageMessage(); img != nil {
 		return "image", "image_" + time.Now().Format("20060102_150405") + ".jpg",
-			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
+			mediaURL(img), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
 	}
 
 	// Check for video message
 	if vid := msg.GetVideoMessage(); vid != nil {
 		return "video", "video_" + time.Now().Format("20060102_150405") + ".mp4",
-			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
+			mediaURL(vid), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
 	}
 
 	// Check for audio message
 	if aud := msg.GetAudioMessage(); aud != nil {
 		return "audio", "audio_" + time.Now().Format("20060102_150405") + ".ogg",
-			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
+			mediaURL(aud), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
 	}
 
 	// Check for sticker message
 	if st := msg.GetStickerMessage(); st != nil {
 		return "sticker", "sticker_" + time.Now().Format("20060102_150405") + ".webp",
-			st.GetURL(), st.GetMediaKey(), st.GetFileSHA256(), st.GetFileEncSHA256(), st.GetFileLength()
+			mediaURL(st), st.GetMediaKey(), st.GetFileSHA256(), st.GetFileEncSHA256(), st.GetFileLength()
 	}
 
 	// Check for document message
@@ -518,7 +529,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 			filename = "document_" + time.Now().Format("20060102_150405")
 		}
 		return "document", filename,
-			doc.GetURL(), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
+			mediaURL(doc), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
 	}
 
 	return "", "", "", nil, nil, nil, 0
@@ -747,7 +758,13 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	}
 
 	// If we don't have all the media info we need, we can't download
-	if url == "" || len(mediaKey) == 0 || len(fileSHA256) == 0 || len(fileEncSHA256) == 0 || fileLength == 0 {
+	if strings.HasSuffix(chatJID, "@"+types.NewsletterServer) {
+		// Channel files aren't encrypted, though some carry a key anyway.
+		if url == "" || len(fileSHA256) == 0 {
+			return false, "", "", "", fmt.Errorf("incomplete media information for download")
+		}
+		mediaKey, fileEncSHA256 = nil, nil
+	} else if url == "" || len(mediaKey) == 0 || len(fileSHA256) == 0 || len(fileEncSHA256) == 0 || fileLength == 0 {
 		return false, "", "", "", fmt.Errorf("incomplete media information for download")
 	}
 
@@ -826,7 +843,9 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 	readState.registerHandler()
 	readState.registerChatSettingHandler()
 	readState.registerLeaveHandler()
-	readState.registerChannelHandlers()
+	readState.registerChannelHandlers(func(msg *events.Message) {
+		handleMessage(client, messageStore, msg, false, readState.log)
+	})
 	readState.registerUnreadSyncHandlers()
 	registerPairingHandler(client)
 	readState.registerFetchHistoryHandler()
