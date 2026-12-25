@@ -117,6 +117,11 @@ func NewMessageStore() (*MessageStore, error) {
 		return nil, fmt.Errorf("failed to create scheduled messages tables: %v", err)
 	}
 
+	if err := migrateOptions(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	return &MessageStore{db: db}, nil
 }
 
@@ -143,19 +148,19 @@ func (store *MessageStore) StoreChat(jid, name, nameSource string, lastMessageTi
 	return err
 }
 
-// Store a message in the database
-func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, timestamp time.Time, isFromMe bool,
+// Store a message in the database. options is the JSON of its buttons or list, or nil.
+func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, options any, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
 	// Only store if there's actual content or media
-	if content == "" && mediaType == "" {
+	if content == "" && options == nil && mediaType == "" {
 		return nil
 	}
 
 	_, err := store.db.Exec(
 		`INSERT OR REPLACE INTO messages 
-		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length) 
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength,
+		(id, chat_jid, sender, content, options, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length) 
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, chatJID, sender, content, options, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength,
 	)
 	return err
 }
@@ -450,7 +455,7 @@ func storeSentMessage(client *whatsmeow.Client, messageStore *MessageStore, to t
 	if client.Store.ID != nil {
 		self = client.Store.ID.User
 	}
-	if err := messageStore.StoreMessage(resp.ID, chat.String(), self, content, ts, true,
+	if err := messageStore.StoreMessage(resp.ID, chat.String(), self, content, nil, ts, true,
 		mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength); err != nil {
 		fmt.Printf("Failed to store sent message: %v\n", err)
 		return
@@ -512,13 +517,17 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 
 	// Reactions, receipts-as-messages and protocol messages have no content;
 	// don't let them touch the chat's last message time.
-	if extractTextContent(msg.Message) == "" {
-		if mt, _, _, _, _, _, _ := extractMediaInfo(msg.Message); mt == "" {
-			return
-		}
+	body := readForStorage(msg.Message, msg.Info.ID, logger)
+	content, options := body.Text, body.optionsJSON()
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(body.Media)
+	if content == "" && options == nil && mediaType == "" {
+		return
 	}
 	var seen int
 	messageStore.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id = ? AND chat_jid = ?`, msg.Info.ID, chatJID).Scan(&seen)
+	if seen > 0 && body.Unsupported != "" {
+		return // keep the copy we could read
+	}
 
 	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages)
 	name, nameSource := GetChatName(client, messageStore, msg.Info.Chat, chatJID, nil, sender, logger)
@@ -529,23 +538,13 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		logger.Warnf("Failed to store chat: %v", err)
 	}
 
-	// Extract text content
-	content := extractTextContent(msg.Message)
-
-	// Extract media info
-	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.Message)
-
-	// Skip if there's no content and no media
-	if content == "" && mediaType == "" {
-		return
-	}
-
 	// Store message in database
 	err = messageStore.StoreMessage(
 		msg.Info.ID,
 		chatJID,
 		sender,
 		content,
+		options,
 		msg.Info.Timestamp,
 		msg.Info.IsFromMe,
 		mediaType,
@@ -574,7 +573,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		if !logMessages {
 		} else if mediaType != "" {
 			fmt.Printf("[%s] %s %s: [%s: %s] %s\n", timestamp, direction, sender, mediaType, filename, content)
-		} else if content != "" {
+		} else {
 			fmt.Printf("[%s] %s %s: %s\n", timestamp, direction, sender, content)
 		}
 	}
@@ -1203,17 +1202,9 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 
 				scheduler.FromHistory(jid, msg.Message)
 
-				// Extract text content
-				content := extractTextContent(msg.Message.Message)
-
-				// Extract media info
-				var mediaType, filename, url string
-				var mediaKey, fileSHA256, fileEncSHA256 []byte
-				var fileLength uint64
-
-				if msg.Message.Message != nil {
-					mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength = extractMediaInfo(msg.Message.Message)
-				}
+				body := readForStorage(msg.Message.Message, msg.Message.GetKey().GetID(), logger)
+				content, options := body.Text, body.optionsJSON()
+				mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(body.Media)
 
 				// Log the message content for debugging
 				if logMessages {
@@ -1221,7 +1212,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				}
 
 				// Skip messages with no content and no media
-				if content == "" && mediaType == "" {
+				if content == "" && options == nil && mediaType == "" {
 					continue
 				}
 
@@ -1258,11 +1249,19 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				}
 
 				health.Touch(timestamp)
+				if body.Unsupported != "" {
+					var seen int
+					messageStore.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id = ? AND chat_jid = ?`, msgID, chatJID).Scan(&seen)
+					if seen > 0 {
+						continue // keep the copy we could read
+					}
+				}
 				err = messageStore.StoreMessage(
 					msgID,
 					chatJID,
 					sender,
 					content,
+					options,
 					timestamp,
 					isFromMe,
 					mediaType,

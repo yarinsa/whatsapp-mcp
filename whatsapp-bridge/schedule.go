@@ -347,7 +347,7 @@ func (s *Scheduler) addToHistory(m *scheduledMessage) error {
 	if err := s.store.StoreChat(m.ChatJID, name, "fallback", at.Local()); err != nil {
 		return err
 	}
-	return s.store.StoreMessage(m.ID, m.ChatJID, self, m.Text, at.Local(), true, "", "", "", nil, nil, nil, 0)
+	return s.store.StoreMessage(m.ID, m.ChatJID, self, m.Text, nil, at.Local(), true, "", "", "", nil, nil, nil, 0)
 }
 
 // Run keeps the history up to date with messages whose time has come.
