@@ -347,6 +347,17 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 			mimeType = "application/octet-stream"
 		}
 
+		// The text goes out as the file's caption. Build it before uploading, so
+		// that a bad mention fails early.
+		if mediaType == whatsmeow.MediaAudio && message != "" {
+			return false, "Nothing was sent: voice messages can't have a caption"
+		}
+		text, err := newTextMessage(context.Background(), client, recipientJID, message)
+		if err != nil {
+			return false, fmt.Sprintf("Nothing was sent: %v", err)
+		}
+		caption, captionContext := captionFrom(text)
+
 		// Upload media to WhatsApp servers
 		resp, err := client.Upload(context.Background(), mediaData, mediaType)
 		if err != nil {
@@ -359,7 +370,8 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		switch mediaType {
 		case whatsmeow.MediaImage:
 			msg.ImageMessage = &waProto.ImageMessage{
-				Caption:       proto.String(message),
+				Caption:       caption,
+				ContextInfo:   captionContext,
 				Mimetype:      proto.String(mimeType),
 				URL:           &resp.URL,
 				DirectPath:    &resp.DirectPath,
@@ -400,7 +412,8 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 			}
 		case whatsmeow.MediaVideo:
 			msg.VideoMessage = &waProto.VideoMessage{
-				Caption:       proto.String(message),
+				Caption:       caption,
+				ContextInfo:   captionContext,
 				Mimetype:      proto.String(mimeType),
 				URL:           &resp.URL,
 				DirectPath:    &resp.DirectPath,
@@ -412,7 +425,8 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		case whatsmeow.MediaDocument:
 			msg.DocumentMessage = &waProto.DocumentMessage{
 				Title:         proto.String(mediaPath[strings.LastIndex(mediaPath, "/")+1:]),
-				Caption:       proto.String(message),
+				Caption:       caption,
+				ContextInfo:   captionContext,
 				Mimetype:      proto.String(mimeType),
 				URL:           &resp.URL,
 				DirectPath:    &resp.DirectPath,

@@ -417,8 +417,10 @@ def cancel_scheduled_message(message_id: str, summary: str) -> Dict[str, Any]:
 
 @mcp.tool(annotations=_WRITE)
 @needs_bridge
-def send_file(recipient: str, media_path: str, mark_read: bool = False) -> Dict[str, Any]:
-    """Send a file (picture, video, document or raw audio) to a person or group.
+def send_file(recipient: str, media_path: str, caption: str = "", mark_read: bool = False) -> Dict[str, Any]:
+    """Send a file (picture, video, document or raw audio) to a person or group,
+    optionally with text. To send a picture with text, use caption rather than a
+    separate send_message.
 
     Args:
         recipient: Who gets it, as "Name (jid)" with the exact name and JID from list_chats
@@ -426,13 +428,17 @@ def send_file(recipient: str, media_path: str, mark_read: bool = False) -> Dict[
             "Family (120363000000000000@g.us)". For a number with no chat yet use
             "Name (972501234567)". The user reviews this before approving, and a name
             that does not match the chat is refused.
-        media_path: Absolute path to the file to send
+        media_path: What to send: a direct public https link to the file (up to 50 MB), or an
+            absolute path on the computer this server runs on. When the server is remote,
+            files on the user's own device can only be sent through a link.
+        caption: Text shown with the file, in the same message. Group members can be tagged
+            as in send_message. Not possible with .ogg files, which go out as voice messages.
         mark_read: Also mark the chat read (sending read receipts) after it is sent
     """
     jid, err = _resolve_chat(recipient)
     if err:
         return {"success": False, "message": err}
-    success, status_message = whatsapp_send_file(jid, media_path)
+    success, status_message = whatsapp_send_file(jid, media_path, caption)
     return _with_mark_read(jid, success, status_message, mark_read)
 
 @mcp.tool(annotations=_WRITE)

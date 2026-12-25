@@ -58,6 +58,18 @@ func newTextMessage(ctx context.Context, client *whatsmeow.Client, to types.JID,
 	})
 }
 
+// captionFrom turns a message from newTextMessage into a media caption and the
+// context info that carries its mentions. Both are nil when there is no text.
+func captionFrom(msg *waE2E.Message) (*string, *waE2E.ContextInfo) {
+	if ext := msg.GetExtendedTextMessage(); ext != nil {
+		return ext.Text, ext.ContextInfo
+	}
+	if msg.GetConversation() == "" {
+		return nil, nil
+	}
+	return msg.Conversation, nil
+}
+
 // mentionMessage rewrites each mention in text to the JID the group knows the
 // member by, since WhatsApp matches the digits in the text to the mentioned JIDs.
 func mentionMessage(text string, member func(user string) (types.JID, bool)) (*waE2E.Message, error) {

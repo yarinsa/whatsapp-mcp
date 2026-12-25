@@ -8,6 +8,7 @@ import json
 import re
 import unicodedata
 import audio
+from fetch import CantFetch, fetch_file, is_url
 
 MESSAGES_DB_PATH = os.path.join(
     os.environ.get('WHATSAPP_STORE_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store')),
@@ -750,7 +751,7 @@ def send_message(recipient: str, message: str) -> Tuple[bool, str]:
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
 
-def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
+def send_file(recipient: str, media_path: str, caption: str = "") -> Tuple[bool, str]:
     try:
         # Validate input
         if not recipient:
@@ -759,12 +760,19 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
         if not media_path:
             return False, "Media path must be provided"
         
+        if is_url(media_path):
+            try:
+                media_path = fetch_file(media_path)
+            except CantFetch as e:
+                return False, f"Nothing was sent: {e}"
+
         if not os.path.isfile(media_path):
             return False, f"Media file not found: {media_path}"
         
         url = f"{WHATSAPP_API_BASE_URL}/send"
         payload = {
             "recipient": recipient,
+            "message": caption,
             "media_path": media_path
         }
         

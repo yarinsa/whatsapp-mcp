@@ -4,7 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestMentionMessage(t *testing.T) {
@@ -46,5 +48,21 @@ func TestMentionMessage(t *testing.T) {
 	}
 	if _, err := mentionMessage("hi @972599999999", member); err == nil {
 		t.Error("tagging a non-member should fail")
+	}
+}
+
+func TestCaptionFrom(t *testing.T) {
+	if caption, info := captionFrom(&waE2E.Message{Conversation: proto.String("")}); caption != nil || info != nil {
+		t.Errorf("no text: got %v, %v", caption, info)
+	}
+	if caption, info := captionFrom(&waE2E.Message{Conversation: proto.String("תראו")}); caption == nil || *caption != "תראו" || info != nil {
+		t.Errorf("plain text: got %v, %v", caption, info)
+	}
+	tagged := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String("@123 look"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"123@lid"}},
+	}}
+	if caption, info := captionFrom(tagged); caption == nil || *caption != "@123 look" || len(info.GetMentionedJID()) != 1 {
+		t.Errorf("mention: got %v, %v", caption, info)
 	}
 }

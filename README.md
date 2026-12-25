@@ -210,7 +210,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **schedule_message**: Schedule a text message with WhatsApp's own scheduled messages (10 minutes to 14 days ahead), so it goes out even if the server is down
 - **list_scheduled_messages** / **cancel_scheduled_message**: See or cancel messages scheduled through this server (not ones scheduled in the app)
   - Scheduled messages that others send you, or that you schedule on your phone, join the chat when their time comes
-- **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
+- **send_file**: Send a file (image, video, raw audio, document) to a specified recipient, optionally with text (`caption`) in the same message
 - **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
 - **mark_direct_chats_read**: Mark one or more 1:1 chats as read (read receipts + clears the unread badge on your phone)
 - **mark_group_chats_read**: Mark one or more groups/communities as read. Separate from DMs so you can always-allow one and approve the other each time
@@ -231,7 +231,9 @@ The MCP server supports both sending and receiving various media types:
 
 You can send various media types to your WhatsApp contacts:
 
-- **Images, Videos, Documents**: Use the `send_file` tool to share any supported media type.
+- **Images, Videos, Documents**: Use the `send_file` tool to share any supported media type. Pass `caption` to add text to it.
+  - `media_path` is a path on the computer the server runs on, or a direct public `https` link to a file of up to 50 MB. With a remote server, use a link.
+  - Files from links are kept in `store/outgoing/` and deleted after 30 days.
 - **Voice Messages**: Use the `send_audio_message` tool to send audio files as playable WhatsApp voice messages.
   - For optimal compatibility, audio files should be in `.ogg` Opus format.
   - With FFmpeg installed, the system will automatically convert other audio formats (MP3, WAV, etc.) to the required format.
