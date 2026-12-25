@@ -29,8 +29,11 @@ def normalize_name(text: Optional[str]) -> str:
     return text.casefold().strip()
 
 
-def with_options(content: Optional[str], options: Optional[str]) -> Optional[str]:
-    """Message text followed by the buttons or list rows it offers: "Pick one  [1] Yes  [2] No"."""
+def shown_text(content: Optional[str], options: Optional[str], transcript: Optional[str] = None) -> Optional[str]:
+    """Message text as the tools show it: followed by the buttons or list rows it
+    offers ("Pick one  [1] Yes  [2] No"), or the transcript of a voice message."""
+    if transcript is not None:
+        content = f"{content or ''} [auto transcript] {transcript or '(no speech recognized)'}".strip()
     if not options:
         return content
     parts, section = [content] if content else [], ""
@@ -47,11 +50,17 @@ def with_options(content: Optional[str], options: Optional[str]) -> Optional[str
     return "  ".join(parts)
 
 
+def shown(messages: str) -> str:
+    """SQL for the shown_text() of a row of the messages table, given the table's alias."""
+    return f"""shown_text({messages}.content, {messages}.options, (SELECT t.text FROM transcripts t
+        WHERE t.message_id = {messages}.id AND t.chat_jid = {messages}.chat_jid))"""
+
+
 def connect() -> sqlite3.Connection:
-    """Open messages.db with a busy timeout and the `norm()` and `with_options()` SQL functions."""
+    """Open messages.db with a busy timeout and the `norm()` and `shown_text()` SQL functions."""
     conn = sqlite3.connect(MESSAGES_DB_PATH, timeout=5)
     conn.create_function("norm", 1, normalize_name, deterministic=True)
-    conn.create_function("with_options", 2, with_options, deterministic=True)
+    conn.create_function("shown_text", 3, shown_text, deterministic=True)
     return conn
 
 
@@ -187,7 +196,7 @@ def list_messages(
         cursor = conn.cursor()
         
         # Build base query
-        query_parts = ["SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.media_type FROM messages"]
+        query_parts = [f"SELECT messages.timestamp, messages.sender, chats.name, {shown('messages')}, messages.is_from_me, chats.jid, messages.id, messages.media_type FROM messages"]
         query_parts.append("JOIN chats ON messages.chat_jid = chats.jid")
         where_clauses = []
         params = []
@@ -221,7 +230,7 @@ def list_messages(
             
         if query:
             for word in query.split():
-                where_clauses.append("LOWER(with_options(messages.content, messages.options)) LIKE LOWER(?)")
+                where_clauses.append(f"LOWER({shown('messages')}) LIKE LOWER(?)")
                 params.append(f"%{word}%")
             
         if where_clauses:
@@ -286,8 +295,8 @@ def get_message_context(
         cursor = conn.cursor()
         
         # Get the target message first
-        cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type
+        cursor.execute(f"""
+            SELECT messages.timestamp, messages.sender, chats.name, {shown('messages')}, messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.id = ? AND (? IS NULL OR messages.chat_jid = ?)
@@ -310,8 +319,8 @@ def get_message_context(
         )
         
         # Get messages before
-        cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.media_type
+        cursor.execute(f"""
+            SELECT messages.timestamp, messages.sender, chats.name, {shown('messages')}, messages.is_from_me, chats.jid, messages.id, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.chat_jid = ? AND julianday(messages.timestamp) < julianday(?)
@@ -333,8 +342,8 @@ def get_message_context(
             ))
         
         # Get messages after
-        cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, with_options(messages.content, messages.options), messages.is_from_me, chats.jid, messages.id, messages.media_type
+        cursor.execute(f"""
+            SELECT messages.timestamp, messages.sender, chats.name, {shown('messages')}, messages.is_from_me, chats.jid, messages.id, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.chat_jid = ? AND julianday(messages.timestamp) > julianday(?)
@@ -384,7 +393,7 @@ def list_chats(
         
         # Build base query
         last_cols = (
-            "with_options(messages.content, messages.options), messages.sender, messages.is_from_me, messages.media_type"
+            f"{shown('messages')}, messages.sender, messages.is_from_me, messages.media_type"
             if include_last_message
             else "NULL, NULL, NULL, NULL"
         )
@@ -526,12 +535,12 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
         conn = connect()
         cursor = conn.cursor()
         
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT DISTINCT
                 c.jid,
                 c.name,
                 c.last_message_time,
-                with_options(m.content, m.options) as last_message,
+                {shown('m')} as last_message,
                 m.sender as last_sender,
                 m.is_from_me as last_is_from_me,
                 m.media_type as last_media_type
@@ -573,12 +582,12 @@ def get_last_interaction(jid: str) -> str:
         conn = connect()
         cursor = conn.cursor()
         
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT 
                 m.timestamp,
                 m.sender,
                 c.name,
-                with_options(m.content, m.options),
+                {shown('m')},
                 m.is_from_me,
                 c.jid,
                 m.id,
@@ -623,7 +632,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
         cursor = conn.cursor()
         
         if include_last_message:
-            cols = "with_options(m.content, m.options), m.sender, m.is_from_me, m.media_type"
+            cols = f"{shown('m')}, m.sender, m.is_from_me, m.media_type"
         else:
             cols = "NULL, NULL, NULL, NULL"
         query = f"""
@@ -672,12 +681,12 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
         conn = connect()
         cursor = conn.cursor()
         
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT 
                 c.jid,
                 c.name,
                 c.last_message_time,
-                with_options(m.content, m.options) as last_message,
+                {shown('m')} as last_message,
                 m.sender as last_sender,
                 m.is_from_me as last_is_from_me,
                 m.media_type as last_media_type
@@ -829,6 +838,28 @@ def download_media(message_id: str, chat_jid: str) -> Tuple[Optional[str], str]:
     if not result.get("success") or not result.get("path"):
         return None, result.get("message") or "Failed to download media"
     return result["path"], result.get("filename") or os.path.basename(result["path"])
+
+
+def save_transcript(message_id: str, chat_jid: str, text: str) -> None:
+    conn = connect()
+    try:
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO transcripts (message_id, chat_jid, text) VALUES (?, ?, ?)",
+                         (message_id, chat_jid, text))
+    finally:
+        conn.close()
+
+
+def voice_message(message_id: str, chat_jid: str) -> Optional[Tuple[str, Optional[str]]]:
+    """(media type, saved transcript) of a message, None if it isn't stored."""
+    conn = connect()
+    try:
+        return conn.execute(
+            """SELECT m.media_type, t.text FROM messages m
+               LEFT JOIN transcripts t ON t.message_id = m.id AND t.chat_jid = m.chat_jid
+               WHERE m.id = ? AND m.chat_jid = ?""", (message_id, chat_jid)).fetchone()
+    finally:
+        conn.close()
 
 
 def mark_chat(chat_jid: str, read: bool = True) -> Tuple[bool, str]:

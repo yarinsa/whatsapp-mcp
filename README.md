@@ -220,6 +220,7 @@ Tools that act on a chat (send, mark read/unread) take it as `"Name (jid)"` (the
 
 `leave_groups` and `leave_and_delete_groups` are marked destructive. They take the same `"Name (jid) — summary"` entries (summary: last activity, whether you ever wrote, a truncated quote). The second also deletes the chat, messages and media on all your devices, which cannot be undone.
 - **download_media**: Download media from a WhatsApp message and return it: images, audio, a video frame, or the text of PDF, Office and text documents
+- **transcribe_voice_messages**: Transcribe voice messages from direct chats and groups to Hebrew text, on request only. It runs on the server itself with [zipformer2-66m-streaming-he](https://huggingface.co/ivrit-ai/zipformer2-66m-streaming-he) by Yakov Kolani, trained on [ivrit.ai](https://www.ivrit.ai) data (CC-BY-4.0). Transcripts are saved and searchable
 
 ### Media Handling Features
 

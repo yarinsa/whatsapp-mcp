@@ -11,7 +11,7 @@ import sqlite3
 from datetime import datetime
 from typing import Dict, List, Optional, Set
 
-from whatsapp import connect, get_sender_name, normalize_name, user_part
+from whatsapp import connect, get_sender_name, normalize_name, shown, user_part
 
 SNIPPET_CHARS = 160
 
@@ -32,15 +32,30 @@ def ensure_index(conn: sqlite3.Connection) -> int:
         return 0
     with conn:
         cur = conn.execute(
-            """INSERT INTO messages_fts(rowid, content)
-               SELECT rowid, with_options(content, options) FROM messages
-               WHERE rowid > ? AND COALESCE(with_options(content, options), '') != ''""",
+            f"""INSERT INTO messages_fts(rowid, content)
+               SELECT rowid, {shown('messages')} FROM messages
+               WHERE rowid > ? AND COALESCE({shown('messages')}, '') != ''""",
             (last,),
         )
         conn.execute(
             "INSERT OR REPLACE INTO search_meta(key, value) VALUES ('last_rowid', ?)", (top,)
         )
     return cur.rowcount
+
+
+def reindex(message_id: str, chat_jid: str) -> None:
+    """Index a message again after its shown text changed."""
+    conn = connect()
+    try:
+        ensure_index(conn)
+        with conn:
+            row = conn.execute(f"SELECT m.rowid, {shown('m')} FROM messages m WHERE m.id = ? AND m.chat_jid = ?",
+                               (message_id, chat_jid)).fetchone()
+            if row:
+                conn.execute("DELETE FROM messages_fts WHERE rowid = ?", (row[0],))
+                conn.execute("INSERT INTO messages_fts(rowid, content) VALUES (?, ?)", row)
+    finally:
+        conn.close()
 
 
 def sender_variants(conn: sqlite3.Connection, who: str) -> Set[str]:
@@ -132,7 +147,7 @@ def search_messages(
             where.append("messages_fts MATCH ?")
             params.append(" AND ".join('"' + w.replace('"', '""') + '"' for w in fts_words))
         for w in short_words:
-            where.append("with_options(m.content, m.options) LIKE ?")
+            where.append(f"{shown('m')} LIKE ?")
             params.append(f"%{w}%")
         if chat_jid:
             where.append("m.chat_jid = ?")
@@ -157,7 +172,7 @@ def search_messages(
         order = "f.rank" if sort == "relevance" and fts_words else "julianday(m.timestamp) DESC"
         sql = f"""
             SELECT m.id, m.chat_jid, c.name, m.sender, m.is_from_me, m.timestamp,
-                   with_options(m.content, m.options), m.media_type
+                   {shown('m')}, m.media_type
             FROM messages m {join}
             LEFT JOIN chats c ON c.jid = m.chat_jid
             WHERE {' AND '.join(where)}

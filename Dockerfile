@@ -15,6 +15,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.8.4 /uv /usr/local/bin/uv
 WORKDIR /app
 COPY whatsapp-mcp-server/pyproject.toml whatsapp-mcp-server/uv.lock whatsapp-mcp-server/
 RUN cd whatsapp-mcp-server && uv sync --frozen --no-dev
+# The speech model comes before the rest of the code so that builds can cache it.
+ENV WHATSAPP_ASR_DIR=/app/asr
+COPY whatsapp-mcp-server/transcribe.py whatsapp-mcp-server/
+RUN cd whatsapp-mcp-server && uv run --frozen --no-dev python transcribe.py
 COPY whatsapp-mcp-server/*.py whatsapp-mcp-server/
 COPY --from=bridge /out/whatsapp-bridge whatsapp-bridge/whatsapp-bridge
 COPY scripts/start-remote.sh /app/start-remote.sh
