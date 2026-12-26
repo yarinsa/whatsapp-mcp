@@ -28,19 +28,8 @@ func (rs *ReadState) FetchHistory(ctx context.Context, chatJID string, count int
 		count = 50
 	}
 
-	info := &types.MessageInfo{MessageSource: types.MessageSource{Chat: chat}}
-	var id sql.NullString
-	var ts sql.NullTime
-	var fromMe sql.NullBool
-	rs.db.QueryRow(`SELECT id, timestamp, is_from_me FROM messages WHERE chat_jid = ?
-		ORDER BY julianday(timestamp) ASC LIMIT 1`, chatJID).Scan(&id, &ts, &fromMe)
-	anchored := id.Valid && ts.Valid
-	if anchored {
-		info.ID, info.Timestamp, info.IsFromMe = id.String, ts.Time, fromMe.Bool
-	} else {
-		// No stored message to anchor on: ask for history before now.
-		info.Timestamp = time.Now()
-	}
+	info := rs.historyAnchor(chat, false)
+	anchored := info.ID != ""
 
 	var before int
 	rs.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ?`, chatJID).Scan(&before)
@@ -68,8 +57,29 @@ func (rs *ReadState) FetchHistory(ctx context.Context, chatJID string, count int
 	return after - before, note, nil
 }
 
-// RefreshLatest asks the phone for the newest count messages of a chat again.
-// The answer also brings quotes and reactions missing from messages stored before.
+// historyAnchor returns the oldest or newest stored message of chat, to request
+// the history before it. With nothing stored it has no ID and the current time.
+func (rs *ReadState) historyAnchor(chat types.JID, newest bool) *types.MessageInfo {
+	order := "ASC"
+	if newest {
+		order = "DESC"
+	}
+	info := &types.MessageInfo{MessageSource: types.MessageSource{Chat: chat}}
+	var id sql.NullString
+	var ts sql.NullTime
+	var fromMe sql.NullBool
+	rs.db.QueryRow(`SELECT id, timestamp, is_from_me FROM messages WHERE chat_jid = ?
+		ORDER BY julianday(timestamp) `+order+` LIMIT 1`, chat.String()).Scan(&id, &ts, &fromMe)
+	if id.Valid && ts.Valid {
+		info.ID, info.Timestamp, info.IsFromMe = id.String, ts.Time, fromMe.Bool
+	} else {
+		info.Timestamp = time.Now()
+	}
+	return info
+}
+
+// RefreshLatest asks the phone again for the count messages before the newest stored
+// one. The answer also brings quotes and reactions missing from messages stored before.
 func (rs *ReadState) RefreshLatest(ctx context.Context, chatJID string, count int, wait time.Duration) (added, received int, err error) {
 	if rs.client == nil || !rs.client.IsConnected() || rs.client.Store.ID == nil {
 		return 0, 0, fmt.Errorf("not connected to WhatsApp")
@@ -77,7 +87,11 @@ func (rs *ReadState) RefreshLatest(ctx context.Context, chatJID string, count in
 	if count <= 0 || count > 500 {
 		count = 50
 	}
-	added, conv, err := rs.fetchLatest(ctx, chatJID, count, wait)
+	chat, err := types.ParseJID(chatJID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid chat JID: %v", err)
+	}
+	added, conv, err := rs.fetchBefore(ctx, rs.historyAnchor(chat, true), count, wait)
 	return added, len(conv.GetMessages()), err
 }
 
@@ -109,7 +123,7 @@ func (rs *ReadState) registerFetchHistoryHandler() {
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{"success": true, "fetched": added, "refreshed": received,
-				"message": fmt.Sprintf("The phone sent the latest %d messages, %d of them new here", received, added)})
+				"message": fmt.Sprintf("The phone sent %d messages from before the newest stored one, %d of them new here", received, added)})
 			return
 		}
 		n, note, err := rs.FetchHistory(r.Context(), req.ChatJID, req.Count, time.Duration(req.WaitSeconds)*time.Second)

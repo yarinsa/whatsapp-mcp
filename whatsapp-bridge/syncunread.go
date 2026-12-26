@@ -407,6 +407,13 @@ func (rs *ReadState) fetchLatest(ctx context.Context, j string, count int, wait 
 	if err != nil {
 		return 0, nil, err
 	}
+	return rs.fetchBefore(ctx, &types.MessageInfo{MessageSource: types.MessageSource{Chat: chat}, Timestamp: time.Now()}, count, wait)
+}
+
+// fetchBefore asks the phone for the count messages before info and waits for the
+// answer. The phone may ignore a request whose info has no message ID.
+func (rs *ReadState) fetchBefore(ctx context.Context, info *types.MessageInfo, count int, wait time.Duration) (int, *waHistorySync.Conversation, error) {
+	j := info.Chat.String()
 	u := unreadSyncer
 	ch := make(chan *waHistorySync.Conversation, 1)
 	u.mu.Lock()
@@ -419,7 +426,6 @@ func (rs *ReadState) fetchLatest(ctx context.Context, j string, count int, wait 
 
 	var before, after int
 	rs.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ?`, j).Scan(&before)
-	info := &types.MessageInfo{MessageSource: types.MessageSource{Chat: chat}, Timestamp: time.Now()}
 	msg := rs.client.BuildHistorySyncRequest(info, count)
 	if _, err := rs.client.SendMessage(ctx, rs.client.Store.ID.ToNonAD(), msg, whatsmeow.SendRequestExtra{Peer: true}); err != nil {
 		return 0, nil, fmt.Errorf("history request failed: %v", err)

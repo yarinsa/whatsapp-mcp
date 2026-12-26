@@ -150,7 +150,7 @@ def list_messages(
 
     A reply is followed by [replying to <sender>: "<start of that message>" (id=…)], and a
     message people reacted to by [reactions: 👍 <sender>, …]. Messages stored before
-    2026-12-26 may lack both; fetch_chat_history with latest=True fills them in.
+    2026-12-26 may lack both; fetch_chat_history with latest=True may fill them in.
     For keyword search prefer search_messages (indexed, compact output).
     Text after "[auto transcript]" is an automatic transcript of a voice message, not
     an exact quote: read it in context, and don't rely on its names or numbers.
@@ -965,8 +965,9 @@ def fetch_chat_history(chat: str, count: int = 50, latest: bool = False) -> Dict
         chat: The chat as "Name (jid)" with the exact name and JID from list_chats,
             e.g. "Family (120363000000000000@g.us)".
         count: How many messages to request (1-500, default 50).
-        latest: Request the newest messages again instead of older ones. Use it when recent
-            messages lack the quotes or reactions they should have.
+        latest: Request recent messages again instead of older ones. Use it when recent
+            messages lack the quotes or reactions they should have. The newest stored
+            message itself is not requested, only those before it.
     """
     jid, err = _resolve_chat(chat)
     if err:

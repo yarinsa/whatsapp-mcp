@@ -200,7 +200,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **list_messages**: Retrieve messages with optional filters and context
   - Messages with buttons, lists or menus show their options after the text: `Choose your card type  [1] AMEX Centurion  [2] AMEX Platinum`. To pick one, send its label as a normal message
   - Types that can't be read show as `[unsupported: <type>]`
-  - Replies show the message they quote, and messages show their reactions (emoji and sender); `get_message_context` returns both as fields. For messages stored before this was added, `fetch_chat_history` with `latest=True` asks the phone for them again
+  - Replies show the message they quote, and messages show their reactions (emoji and sender); `get_message_context` returns both as fields. For messages stored before this was added, `fetch_chat_history` with `latest=True` asks the phone for them again (all but the newest stored one)
 - **list_chats**: List chats with name, JID, last message, `unread_count` and `marked_unread`; `unread_only=True` lists only unread chats
 - **get_chat**: Get information about a specific chat
 - **get_direct_chat_by_contact**: Find a direct chat with a specific contact
