@@ -68,6 +68,19 @@ func (rs *ReadState) FetchHistory(ctx context.Context, chatJID string, count int
 	return after - before, note, nil
 }
 
+// RefreshLatest asks the phone for the newest count messages of a chat again.
+// The answer also brings quotes and reactions missing from messages stored before.
+func (rs *ReadState) RefreshLatest(ctx context.Context, chatJID string, count int, wait time.Duration) (added, received int, err error) {
+	if rs.client == nil || !rs.client.IsConnected() || rs.client.Store.ID == nil {
+		return 0, 0, fmt.Errorf("not connected to WhatsApp")
+	}
+	if count <= 0 || count > 500 {
+		count = 50
+	}
+	added, conv, err := rs.fetchLatest(ctx, chatJID, count, wait)
+	return added, len(conv.GetMessages()), err
+}
+
 func (rs *ReadState) registerFetchHistoryHandler() {
 	http.HandleFunc("/api/fetch-history", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -78,6 +91,7 @@ func (rs *ReadState) registerFetchHistoryHandler() {
 			ChatJID     string `json:"chat_jid"`
 			Count       int    `json:"count"`
 			WaitSeconds int    `json:"wait_seconds"`
+			Latest      bool   `json:"latest"`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ChatJID == "" {
@@ -87,6 +101,16 @@ func (rs *ReadState) registerFetchHistoryHandler() {
 		}
 		if req.WaitSeconds <= 0 || req.WaitSeconds > 60 {
 			req.WaitSeconds = 20
+		}
+		if req.Latest {
+			added, received, err := rs.RefreshLatest(r.Context(), req.ChatJID, req.Count, time.Duration(req.WaitSeconds)*time.Second)
+			if err != nil {
+				json.NewEncoder(w).Encode(map[string]any{"success": false, "message": err.Error()})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "fetched": added, "refreshed": received,
+				"message": fmt.Sprintf("The phone sent the latest %d messages, %d of them new here", received, added)})
+			return
 		}
 		n, note, err := rs.FetchHistory(r.Context(), req.ChatJID, req.Count, time.Duration(req.WaitSeconds)*time.Second)
 		if err != nil {

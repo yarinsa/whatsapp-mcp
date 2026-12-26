@@ -1,6 +1,6 @@
 import sqlite3
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Tuple, Dict, Any
 import os.path
 import requests
@@ -91,6 +91,11 @@ class Message:
     id: str
     chat_name: Optional[str] = None
     media_type: Optional[str] = None
+    # The message this one replies to
+    quoted_message_id: Optional[str] = None
+    quoted_sender: Optional[str] = None
+    quoted_text: Optional[str] = None
+    reactions: List[Dict[str, str]] = field(default_factory=list)  # {"emoji", "sender"}
 
 @dataclass
 class Chat:
@@ -147,6 +152,39 @@ def get_sender_name(sender_jid: str) -> str:
         if 'conn' in locals():
             conn.close()
 
+QUOTE_CHARS = 200
+
+
+def attach_replies(conn: sqlite3.Connection, messages: List[Message]) -> None:
+    """Fill in what each message replies to and the reactions to it."""
+    names: Dict[str, str] = {}
+
+    def name(sender: str, mine: bool) -> str:
+        if mine:
+            return "Me"
+        if sender not in names:
+            names[sender] = get_sender_name(sender)
+        return names[sender]
+
+    for message in messages:
+        key = (message.id, message.chat_jid)
+        # Prefer our own copy of the quoted message: it has the transcript and options.
+        quote = conn.execute(f"""
+            SELECT q.quoted_id, COALESCE(NULLIF({shown('m')}, ''), q.quoted_text), COALESCE(m.media_type, q.quoted_media_type),
+                   COALESCE(m.sender, q.quoted_sender), COALESCE(m.is_from_me, 0)
+            FROM quotes q LEFT JOIN messages m ON m.id = q.quoted_id AND m.chat_jid = q.chat_jid
+            WHERE q.message_id = ? AND q.chat_jid = ?""", key).fetchone()
+        if quote:
+            message.quoted_message_id, text, media, sender, mine = quote
+            text = " ".join((text or "").split())
+            if len(text) > QUOTE_CHARS:
+                text = text[:QUOTE_CHARS] + "…"
+            message.quoted_text = f"[{media}] {text}".strip() if media else text
+            message.quoted_sender = name(sender, mine) if sender or mine else None
+        message.reactions = [{"emoji": emoji, "sender": name(sender, mine)} for emoji, sender, mine in conn.execute(
+            "SELECT emoji, sender, is_from_me FROM reactions WHERE message_id = ? AND chat_jid = ? AND emoji != '' ORDER BY timestamp", key)]
+
+
 def format_message(message: Message, show_chat_info: bool = True) -> None:
     """Print a single message with consistent formatting."""
     output = ""
@@ -164,7 +202,12 @@ def format_message(message: Message, show_chat_info: bool = True) -> None:
         sender_name = get_sender_name(message.sender) if not message.is_from_me else "Me"
         if not message.is_from_me and sender_name != message.sender:
             sender_name = f"{sender_name} ({message.sender})"
-        output += f"From: {sender_name}: {content_prefix}{message.content}\n"
+        output += f"From: {sender_name}: {content_prefix}{message.content}"
+        if message.quoted_message_id:
+            output += f'  [replying to {message.quoted_sender or "unknown"}: "{message.quoted_text}" (id={message.quoted_message_id})]'
+        if message.reactions:
+            output += "  [reactions: " + ", ".join(f"{r['emoji']} {r['sender']}" for r in message.reactions) + "]"
+        output += "\n"
     except Exception as e:
         print(f"Error formatting message: {e}")
     return output
@@ -274,6 +317,7 @@ def list_messages(
             return format_messages_list(messages_with_context, show_chat_info=True)
             
         # Format and display messages without context
+        attach_replies(conn, result)
         return format_messages_list(result, show_chat_info=True)    
         
     except sqlite3.Error as e:
@@ -365,6 +409,7 @@ def get_message_context(
                 media_type=msg[7]
             ))
         
+        attach_replies(conn, [target_message, *before_messages, *after_messages])
         return MessageContext(
             message=target_message,
             before=before_messages,
@@ -944,11 +989,11 @@ def unfollow_channel(jid: str) -> Tuple[bool, str]:
         return False, f"Request error: {e}"
 
 
-def fetch_history(chat_jid: str, count: int = 50, wait_seconds: int = 20) -> Dict[str, Any]:
-    """Ask the phone for older messages in a chat and wait for them to be stored."""
+def fetch_history(chat_jid: str, count: int = 50, latest: bool = False, wait_seconds: int = 20) -> Dict[str, Any]:
+    """Ask the phone for older messages in a chat, or the latest ones again, and wait for them to be stored."""
     try:
         resp = requests.post(f"{WHATSAPP_API_BASE_URL}/fetch-history",
-                             json={"chat_jid": chat_jid, "count": count, "wait_seconds": wait_seconds},
+                             json={"chat_jid": chat_jid, "count": count, "latest": latest, "wait_seconds": wait_seconds},
                              timeout=wait_seconds + 15)
         try:
             return resp.json()

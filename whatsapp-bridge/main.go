@@ -117,7 +117,7 @@ func NewMessageStore() (*MessageStore, error) {
 		return nil, fmt.Errorf("failed to create scheduled messages tables: %v", err)
 	}
 
-	if err := errors.Join(migrateOptions(db), migrateTranscripts(db)); err != nil {
+	if err := errors.Join(migrateOptions(db), migrateTranscripts(db), migrateQuotes(db)); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to migrate messages schema: %v", err)
 	}
@@ -553,6 +553,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 // messages that must not change the chat's unread count.
 func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, updateUnread bool, logger waLog.Logger) {
 	health.Touch(msg.Info.Timestamp)
+	handleReaction(client, messageStore, msg, logger)
 
 	chatJID := msg.Info.Chat.String()
 	sender := msg.Info.Sender.User
@@ -601,6 +602,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	if err != nil {
 		logger.Warnf("Failed to store message: %v", err)
 	} else {
+		if err := messageStore.StoreQuote(msg.Info.ID, chatJID, msg.Message); err != nil {
+			logger.Warnf("Failed to store what message %s replies to: %v", msg.Info.ID, err)
+		}
 		if seen == 0 && updateUnread {
 			readState.OnStoredMessage(chatJID, msg.Info.IsFromMe)
 		}
@@ -1251,6 +1255,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				}
 
 				scheduler.FromHistory(jid, msg.Message)
+				reactionsFromHistory(client, messageStore, jid, msg.Message, logger)
 
 				body := readForStorage(msg.Message.Message, msg.Message.GetKey().GetID(), logger)
 				content, options := body.Text, body.optionsJSON()
@@ -1325,6 +1330,9 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				if err != nil {
 					logger.Warnf("Failed to store history message: %v", err)
 				} else {
+					if err := messageStore.StoreQuote(msgID, chatJID, msg.Message.Message); err != nil {
+						logger.Warnf("Failed to store what message %s replies to: %v", msgID, err)
+					}
 					syncedCount++
 					// Log successful message storage
 					if !logMessages {

@@ -148,6 +148,9 @@ def list_messages(
 ) -> str:
     """Get WhatsApp messages matching specified criteria with optional context.
 
+    A reply is followed by [replying to <sender>: "<start of that message>" (id=…)], and a
+    message people reacted to by [reactions: 👍 <sender>, …]. Messages stored before
+    2026-12-26 may lack both; fetch_chat_history with latest=True fills them in.
     For keyword search prefer search_messages (indexed, compact output).
     Text after "[auto transcript]" is an automatic transcript of a voice message, not
     an exact quote: read it in context, and don't rely on its names or numbers.
@@ -308,6 +311,9 @@ def get_message_context(
     chat_jid: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Get context around a specific WhatsApp message.
+
+    Each message has reactions (emoji and sender) and, if it is a reply, the
+    quoted_message_id, quoted_sender and quoted_text (its start) of what it replies to.
 
     Args:
         message_id: The ID of the message to get context for
@@ -945,7 +951,7 @@ def unfollow_channels(channels: List[str]) -> Dict[str, Any]:
 
 @mcp.tool(annotations=_WRITE)
 @needs_bridge
-def fetch_chat_history(chat: str, count: int = 50) -> Dict[str, Any]:
+def fetch_chat_history(chat: str, count: int = 50, latest: bool = False) -> Dict[str, Any]:
     """Pull older messages for a chat from the user's phone, on demand.
 
     Use this when a chat has little or no stored text (history never synced, or you
@@ -958,12 +964,14 @@ def fetch_chat_history(chat: str, count: int = 50) -> Dict[str, Any]:
     Args:
         chat: The chat as "Name (jid)" with the exact name and JID from list_chats,
             e.g. "Family (120363000000000000@g.us)".
-        count: How many older messages to request (1-500, default 50).
+        count: How many messages to request (1-500, default 50).
+        latest: Request the newest messages again instead of older ones. Use it when recent
+            messages lack the quotes or reactions they should have.
     """
     jid, err = _resolve_chat(chat)
     if err:
         return {"success": False, "message": err}
-    return whatsapp_fetch_history(jid, count)
+    return whatsapp_fetch_history(jid, count, latest)
 
 
 @mcp.tool(annotations=_WRITE)
